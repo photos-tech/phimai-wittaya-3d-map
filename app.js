@@ -5665,6 +5665,8 @@
   function enterPublicMode() {
     isPublicMode = true;
     document.body.classList.add('public-mode');
+    showLabels = false;
+    if (el.btnToggleLabels) el.btnToggleLabels.classList.remove('active');
     setAppMode('view');
     el.btnExitPublic.classList.add('hidden');
     showToast('🚀 เข้าสู่โหมดเผยแพร่สาธารณะแล้ว');

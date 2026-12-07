@@ -1,6 +1,6 @@
 // ============================================================================
 // Phimai Wittaya School 3D Campus — Published Dataset
-// Exported: 2026-12-07T06:37:21.570Z
+// Exported: 2026-12-07T06:52:07.285Z
 // ============================================================================
 
 const STORAGE_KEY = 'phimai_wittaya_3d_campus_v6_octagon_pub_v3_pub';
@@ -6129,6 +6129,42 @@ const DEFAULT_CAMPUS_DATA = {
       "opacity": 1,
       "signText1": "โรงเรียนพิมายวิทยา",
       "signText2": "Phimai wittaya School"
+    },
+    {
+      "name": "สระน้ำ / แหล่งน้ำ",
+      "subtitle": "ภูมิทัศน์โรงเรียน",
+      "category": "landmark",
+      "width": 7,
+      "depth": 8.5,
+      "floors": 1,
+      "rotation": 0,
+      "roofType": "pond",
+      "color": "#4371d6",
+      "roofColor": "#611305",
+      "description": "แหล่งน้ำหรือพื้นที่สีเขียวภายในโรงเรียน",
+      "rooms": [
+        "จุดพักผ่อน"
+      ],
+      "id": "b-1796625818608",
+      "x": 100,
+      "z": -26,
+      "wallSign": "",
+      "openGroundFloor": false,
+      "hasSolar": false,
+      "hasTierEaves": false,
+      "hasStripedAwning": false,
+      "floorHeight": 3.4,
+      "windowColor": "#7dd3fc",
+      "signBg": "#7f1d1d",
+      "signScale": 1,
+      "showWindows": true,
+      "showCanopy": false,
+      "layer": "landmark",
+      "layerOrder": 0,
+      "elevation": 0,
+      "opacity": 1,
+      "signText1": "โรงเรียนพิมายวิทยา",
+      "signText2": "Phimai wittaya School"
     }
   ],
   "layers": [
@@ -6190,7 +6226,7 @@ const DEFAULT_CAMPUS_DATA = {
     }
   ],
   "migratedMovableRoads": true,
-  "updatedAt": "2026-12-07T06:36:58.638Z",
+  "updatedAt": "2026-12-07T06:52:05.670Z",
   "aerialWideWidth": 485,
   "aerialWideDepth": 273,
   "aerialWideX": 91,
