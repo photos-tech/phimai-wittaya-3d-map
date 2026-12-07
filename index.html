@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ผังโรงเรียนพิมายวิทยา 3D | Phimai Wittaya 3D Campus Map</title>
+  <link rel="icon" type="image/png" href="logo.png" />
 
   <!-- Thai Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -19,7 +20,7 @@
   <!-- Top Header Bar -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-badge">พ.ม.</div>
+      <img src="logo.png" alt="ตราโรงเรียนพิมายวิทยา" class="brand-logo" />
       <div class="brand-text">
         <h1>ผังโรงเรียนพิมายวิทยา 3D</h1>
         <p>Phimai Wittaya School Interactive 3D Campus &amp; Editor</p>
@@ -31,11 +32,17 @@
       <button id="tab-3d-view" class="tab-btn active" title="โหมดรับชมผัง 3D">
         <span>🏛️</span> ชมผัง 3D
       </button>
+      <button id="tab-traffic" class="tab-btn" title="โหมดจัดการจราจรภายในโรงเรียน">
+        <span>🚦</span> จราจร
+      </button>
+      <button id="tab-exam" class="tab-btn" title="โหมดจัดผังอาคารสอบและค้นหาห้องสอบ">
+        <span>📝</span> ผังสอบ
+      </button>
       <button id="tab-3d-edit" class="tab-btn admin-only" title="โหมดผู้ดูแลสำหรับเพิ่ม/ย้าย/แก้ไขทุกชิ้นงาน">
-        <span>🛠️</span> โหมดแก้ไขผัง (Editor)
+        <span>🛠️</span> แก้ไขผัง
       </button>
       <button id="tab-real-map" class="tab-btn" title="แผนที่พิกัดจริงจากดาวเทียม/OSM">
-        <span>🗺️</span> แผนที่พิกัดจริง
+        <span>🗺️</span> แผนที่จริง
       </button>
     </div>
 
@@ -46,7 +53,7 @@
         <button id="btn-redo" class="icon-btn" title="ไปข้างหน้า / ทำซ้ำ (Ctrl+Y)" disabled>↪️ ไปข้างหน้า</button>
       </div>
       <button id="btn-toggle-aerial" class="icon-btn active" title="แสดง/ซ่อนภาพมุมสูงโดรนจริงบนพื้น 3D">🛰️ ภาพโดรนจริง</button>
-      <button id="btn-toggle-context" class="icon-btn active" title="แสดง/ซ่อนบริบทชุมชนเมืองพิมายและรถจอดรอบโรงเรียน">🏘️ บริบทชุมชน</button>
+      <button id="btn-toggle-boundary" class="icon-btn active" title="เปิด/ปิดสีขอบเขตพื้นที่โรงเรียนพิมายวิทยา">📐 ขอบเขต รร.</button>
       <button id="btn-toggle-labels" class="icon-btn active" title="แสดง/ซ่อนป้ายชื่ออาคาร">🏷️ ป้ายชื่อ</button>
       <button id="btn-lighting" class="icon-btn" title="สลับแสงกลางวัน / เย็น / กลางคืน">☀️ กลางวัน</button>
       <button id="btn-save-now" class="icon-btn primary-outline admin-only" title="บันทึกผังลงเครื่อง">💾 บันทึก</button>
@@ -174,6 +181,26 @@
               <span class="tpl-icon">🏛️</span>
               <span>อาคารรัฐประชาฯ</span>
             </button>
+            <button class="template-btn" data-template="welcome_truss">
+              <span class="tpl-icon">🏗️</span>
+              <span>ซุ้มต้อนรับ 5 ป้าย</span>
+            </button>
+            <button class="template-btn" data-template="brick_sign">
+              <span class="tpl-icon">🧱</span>
+              <span>ป้ายโค้งอิฐแดง</span>
+            </button>
+            <button class="template-btn" data-template="flag_plaza_9">
+              <span class="tpl-icon">🇹🇭</span>
+              <span>แท่นเสาธง 9 เสา</span>
+            </button>
+            <button class="template-btn" data-template="transformer_pole">
+              <span class="tpl-icon">⚡</span>
+              <span>เสาหม้อแปลงไฟ</span>
+            </button>
+            <button class="template-btn" data-template="aframe_shrine">
+              <span class="tpl-icon">🛕</span>
+              <span>ศาลาหลวงพ่อ A-Frame</span>
+            </button>
             <button class="template-btn" data-template="barrier">
               <span class="tpl-icon">⛔</span>
               <span>ที่กั้น/แบริเออร์</span>
@@ -185,6 +212,22 @@
             <button class="template-btn" data-template="road_concrete">
               <span class="tpl-icon">🛣️</span>
               <span>ถนนคอนกรีต</span>
+            </button>
+            <button class="template-btn" data-template="road_asphalt">
+              <span class="tpl-icon">🛣️</span>
+              <span>ถนนลาดยางตรง</span>
+            </button>
+            <button class="template-btn" data-template="road_curve">
+              <span class="tpl-icon">↪️</span>
+              <span>ถนนโค้ง 90°</span>
+            </button>
+            <button class="template-btn" data-template="road_tee">
+              <span class="tpl-icon">┳</span>
+              <span>สามแยก (T)</span>
+            </button>
+            <button class="template-btn" data-template="road_cross">
+              <span class="tpl-icon">➕</span>
+              <span>สี่แยก (+)</span>
             </button>
             <button class="template-btn" data-template="crosswalk">
               <span class="tpl-icon">🦓</span>
@@ -358,8 +401,8 @@
               <label>ความสว่างของฉาก <strong id="cust-sun-int-val">100%</strong>
                 <input type="range" id="cust-sun-intensity" min="40" max="150" value="100" />
               </label>
-              <label>ขนาดตัวอักษรป้ายชื่อ <strong id="cust-label-size-val">11px</strong>
-                <input type="range" id="cust-label-size" min="9" max="16" value="11" />
+              <label>ขนาดตัวอักษรป้ายชื่อ <strong id="cust-label-size-val">9px</strong>
+                <input type="range" id="cust-label-size" min="7" max="14" value="9" />
               </label>
               <div class="form-row-2" style="margin-top:4px;">
                 <div class="form-group">
@@ -399,6 +442,109 @@
             </select>
           </div>
           <div class="building-list" id="editor-obj-list"></div>
+        </div>
+      </div>
+
+      <!-- Traffic Management Mode Sidebar -->
+      <div id="sidebar-traffic" class="sidebar-panel hidden">
+        <div class="editor-banner" style="background:linear-gradient(135deg,#ecfdf5,#eff6ff);border-color:#a7f3d0;">
+          <strong style="color:#047857;">🚦 โหมดจัดการจราจรในโรงเรียน</strong>
+          <p style="color:#065f46;">แสดงเส้นทางเดินรถวันเวย์ จุดรับ-ส่งนักเรียน และเขตปลอดภัยคนเดินเท้าระหว่างอาคาร</p>
+        </div>
+
+        <div class="panel-section">
+          <h3>📅 เลือกแผนจราจร (Traffic Plan)</h3>
+          <div class="btn-stack" id="traffic-scenario-btns">
+            <button class="btn-secondary traffic-plan-btn active" data-plan="rush">⏰ เวลาเร่งด่วน เช้า/เย็น (วันเวย์)</button>
+            <button class="btn-secondary traffic-plan-btn" data-plan="normal">☀️ เวลาเรียนปกติ (จำกัดรถเข้า)</button>
+            <button class="btn-secondary traffic-plan-btn" data-plan="event">🎉 วันสอบ / งานโรงเรียน (ปิดถนนกลาง)</button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h3>👁️ แสดงองค์ประกอบจราจร</h3>
+          <label class="toggle-row"><input type="checkbox" id="chk-trf-arrows" checked /><span>🟢 ลูกศรทิศทางเดินรถเคลื่อนไหว</span></label>
+          <label class="toggle-row"><input type="checkbox" id="chk-trf-dropoff" checked /><span>🟡 จุดรับ-ส่งนักเรียน (Drop-Off)</span></label>
+          <label class="toggle-row"><input type="checkbox" id="chk-trf-nopark" checked /><span>🔴 เขตห้ามจอด / ทางเดินปลอดภัย</span></label>
+        </div>
+
+        <div class="panel-section">
+          <h3>📋 สัญลักษณ์จราจร</h3>
+          <div class="legend-list">
+            <div class="legend-item"><span class="legend-dot" style="background:#16a34a;"></span><span>เส้นทางรถเข้า (ประตูหลัก → วนรอบสระ)</span></div>
+            <div class="legend-item"><span class="legend-dot" style="background:#2563eb;"></span><span>เส้นทางรถออก (เลียบลำน้ำ → ออกฝั่งตะวันตก/ออก)</span></div>
+            <div class="legend-item"><span class="legend-dot" style="background:#f59e0b;"></span><span>จุดรับ-ส่งนักเรียน (จอดไม่เกิน 2 นาที)</span></div>
+            <div class="legend-item"><span class="legend-dot" style="background:#dc2626;"></span><span>เขตห้ามจอด / ปิดกั้นชั่วคราว</span></div>
+          </div>
+        </div>
+
+        <div class="panel-section admin-only">
+          <h3>🛠️ วางอุปกรณ์จราจรเพิ่ม</h3>
+          <div class="btn-row">
+            <button id="btn-trf-add-barrier" class="btn-secondary">⛔ วางแบริเออร์</button>
+            <button id="btn-trf-add-sign" class="btn-secondary">🚸 วางป้ายจราจร</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Exam Building Layout Mode Sidebar -->
+      <div id="sidebar-exam" class="sidebar-panel hidden">
+        <div class="editor-banner" style="background:linear-gradient(135deg,#eef2ff,#fdf2f8);border-color:#c7d2fe;">
+          <strong style="color:#4338ca;">📝 โหมดจัดผังอาคารสอบ</strong>
+          <p style="color:#3730a3;">ค้นหาห้องสอบ/เลขที่นั่งสอบ หรือคลิกอาคารเพื่อกำหนดข้อมูลสนามสอบ</p>
+        </div>
+
+        <div class="panel-section">
+          <div class="search-box">
+            <span class="search-icon">🔍</span>
+            <input type="text" id="exam-search-input" placeholder="ค้นหาห้องสอบ เช่น 105 หรือเลขที่นั่ง..." />
+          </div>
+          <div id="exam-search-result" class="exam-search-result hidden"></div>
+
+          <div class="category-chips" id="exam-level-chips" style="margin-top:8px;">
+            <button class="chip active" data-exam-lvl="all">ทั้งหมด</button>
+            <button class="chip" data-exam-lvl="ม.ต้น">ม.ต้น</button>
+            <button class="chip" data-exam-lvl="ม.ปลาย">ม.ปลาย</button>
+            <button class="chip" data-exam-lvl="สอบเข้า">สอบเข้า/พิเศษ</button>
+          </div>
+        </div>
+
+        <div class="building-list-header">
+          <span>อาคารสอบ (<strong id="exam-bldg-count">0</strong>)</span>
+          <span>รวม <strong id="exam-seat-total">0</strong> ที่นั่ง</span>
+        </div>
+        <div class="building-list" id="exam-building-list"></div>
+
+        <!-- Admin Quick Exam Editor for Selected Building -->
+        <div id="exam-admin-editor" class="panel-section admin-only hidden" style="border-top:2px solid #c7d2fe;background:#f8fafc;">
+          <h3>✏️ กำหนดข้อมูลสอบ: <span id="exam-sel-name">-</span></h3>
+          <label class="toggle-row">
+            <input type="checkbox" id="exam-is-active" />
+            <span>✅ เปิดใช้อาคารนี้เป็นอาคารสอบ</span>
+          </label>
+          <div class="form-row-2" style="margin-bottom:6px;">
+            <div class="form-group">
+              <label>รหัส/ระดับสอบ</label>
+              <select id="exam-level">
+                <option value="ม.ต้น">ม.ต้น</option>
+                <option value="ม.ปลาย">ม.ปลาย</option>
+                <option value="สอบเข้า">สอบเข้า/พิเศษ</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>จำนวนที่นั่ง</label>
+              <input type="number" id="exam-seats" min="0" max="2000" step="10" />
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:6px;">
+            <label>ช่วงห้องสอบ (เช่น ห้อง 101 - 112)</label>
+            <input type="text" id="exam-rooms-range" placeholder="เช่น ห้องสอบ 101 - 112" />
+          </div>
+          <div class="form-group" style="margin-bottom:8px;">
+            <label>ช่วงเลขที่นั่งสอบ (เช่น 69001 - 69360)</label>
+            <input type="text" id="exam-seat-range" placeholder="เช่น 69001 - 69360" />
+          </div>
+          <button id="btn-save-exam-info" class="btn-primary" style="width:100%;">💾 บันทึกข้อมูลอาคารสอบ</button>
         </div>
       </div>
     </aside>
@@ -482,6 +628,10 @@
           <input type="text" id="edit-name" />
         </div>
         <div class="form-group">
+          <label>🏷️ ป้ายชื่อติดผนังอาคาร (3D เช่น อาคาร 1)</label>
+          <input type="text" id="edit-wall-sign" placeholder="เว้นว่างเพื่อใช้ชื่อย่ออัตโนมัติ (พิมพ์ - เพื่อซ่อน)" />
+        </div>
+        <div class="form-group">
           <label>ชื่อย่อ / กลุ่มสาระ</label>
           <input type="text" id="edit-subtitle" />
         </div>
@@ -526,6 +676,10 @@
               <option value="barrier">⛔ ที่กั้น/แบริเออร์</option>
               <option value="sign">🚸 ป้ายจราจร</option>
               <option value="road_concrete">🛣️ ถนนคอนกรีต</option>
+              <option value="road_asphalt">🛣️ ถนนลาดยาง (ทางตรงเรียบ)</option>
+              <option value="road_curve">↪️ ถนนลาดยาง (ทางโค้ง 90°)</option>
+              <option value="road_tee">┳ สามแยกถนนลาดยาง (T)</option>
+              <option value="road_cross">➕ สี่แยกถนนลาดยาง (+)</option>
               <option value="lamp_single">💡 เสาไฟเดี่ยว</option>
               <option value="lamp_street">🔦 เสาส่องถนน</option>
               <option value="cctv">📹 กล้องวงจรปิด (CCTV)</option>
@@ -548,6 +702,11 @@
               <option value="schoolsign">🏫 ป้ายชื่อโรงเรียน (กำแพงหินดำ)</option>
               <option value="buddha_statue">🙏 พระพุทธรูปประจำโรงเรียน (แท่นชุกชี+ฉัตร)</option>
               <option value="ratpracha_hall">🏛️ อาคารรัฐประชาสมควร (บันไดคู่หลังคาเขียว)</option>
+              <option value="welcome_truss">🏗️ ซุ้มโครงเหล็กต้อนรับ 5 ป้าย</option>
+              <option value="brick_sign">🧱 ป้ายโค้งอิฐแดง (โรงเรียนพิมายวิทยา)</option>
+              <option value="flag_plaza_9">🇹🇭 แท่นเสาธง 9 เสา</option>
+              <option value="transformer_pole">⚡ เสาหม้อแปลงไฟฟ้าแรงสูง</option>
+              <option value="aframe_shrine">🛕 ศาลาหลวงพ่อทรงจั่ว A-Frame</option>
               <option value="image">🖼️ รูปภาพ 3D (ป้าย/พื้น)</option>
             </select>
           </div>
@@ -654,6 +813,45 @@
           <input type="checkbox" id="edit-striped-awning" />
           <span>🎪 กันสาดลายแดง-ขาวด้านข้าง</span>
         </label>
+
+        <!-- Building Architectural Detail Customizer -->
+        <div class="rotation-control-box">
+          <div class="rot-header">
+            <label>🏛️ ปรับแต่งรายละเอียดองค์ประกอบอาคาร</label>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>ความสูง/ชั้น (ม.)</label>
+              <input type="number" id="edit-floor-height" min="2.2" max="6.0" step="0.2" value="3.4" />
+            </div>
+            <div class="form-group">
+              <label>สีกระจกหน้าต่าง</label>
+              <input type="color" id="edit-window-color" value="#7dd3fc" />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>สีพื้นป้ายติดผนัง</label>
+              <input type="color" id="edit-sign-bg" value="#7f1d1d" />
+            </div>
+            <div class="form-group">
+              <label>ขนาดป้ายติดผนัง</label>
+              <select id="edit-sign-scale">
+                <option value="0.75">เล็ก</option>
+                <option value="1" selected>ปกติ</option>
+                <option value="1.35">ใหญ่</option>
+              </select>
+            </div>
+          </div>
+          <label class="toggle-row" style="margin-bottom:2px;">
+            <input type="checkbox" id="edit-show-windows" checked />
+            <span>แสดงหน้าต่างบนผนังอาคาร</span>
+          </label>
+          <label class="toggle-row" style="margin-bottom:0;">
+            <input type="checkbox" id="edit-show-canopy" />
+            <span>เพิ่มกันสาดมุขหน้าทางเข้า</span>
+          </label>
+        </div>
 
         <div class="form-row-3">
           <div class="form-group">

@@ -5,6 +5,13 @@
 (function () {
   'use strict';
 
+  // --- Persistence Constants & State ---
+  const IDB_NAME = 'pm_campus_db';
+  const IDB_VERSION = 1;
+  const IDB_STORE = 'campus_store';
+  let loadedFromPersistedStorage = false;
+  let serverSaveTimer = null;
+
   // --- App State ---
   let campusData = loadCampusData();
   let appMode = 'view'; // 'view' | 'edit' | 'realmap'
@@ -12,7 +19,8 @@
   let placingTemplateKey = null;
   let showLabels = true;
   let showAerialPhoto = true;
-  let showSiteContext = true;
+  let showBoundaryOverlay = localStorage.getItem('pm_show_boundary') !== 'false';
+  let showSiteContext = false;
   let isPublicMode = false;
   let lightingMode = 'day'; // 'day' | 'sunset' | 'night'
   let currentCategoryFilter = 'all';
@@ -33,7 +41,10 @@
   let groundPlane, aerialBaseMesh, aerialWideMesh, gridHelper, blueprintMesh;
   let buildingsGroup, stylizedGroundGroup, selectionBox, ghostMesh;
   let rotationGizmo, rotRingMesh, rotArmMesh, rotHandleMesh;
-  let vertexHandlesGroup;
+  let vertexHandlesGroup, trafficOverlayGroup, examOverlayGroup;
+  let currentTrafficPlan = 'rush';
+  let currentExamLevelFilter = 'all';
+  const trafficAnimatedArrows = [];
   const buildingMeshes = new Map(); // id -> THREE.Group
   const labelElements = new Map();  // id -> HTMLElement
   const flagMeshes = [];
@@ -84,10 +95,34 @@
     canvasContainer: document.getElementById('canvas-container'),
     labelsLayer: document.getElementById('labels-layer'),
     tabView: document.getElementById('tab-3d-view'),
+    tabTraffic: document.getElementById('tab-traffic'),
+    tabExam: document.getElementById('tab-exam'),
     tabEdit: document.getElementById('tab-3d-edit'),
     tabRealMap: document.getElementById('tab-real-map'),
     sidebarViewer: document.getElementById('sidebar-viewer'),
     sidebarEditor: document.getElementById('sidebar-editor'),
+    sidebarTraffic: document.getElementById('sidebar-traffic'),
+    sidebarExam: document.getElementById('sidebar-exam'),
+    // Traffic & Exam UI
+    chkTrfArrows: document.getElementById('chk-trf-arrows'),
+    chkTrfDropoff: document.getElementById('chk-trf-dropoff'),
+    chkTrfNopark: document.getElementById('chk-trf-nopark'),
+    btnTrfAddBarrier: document.getElementById('btn-trf-add-barrier'),
+    btnTrfAddSign: document.getElementById('btn-trf-add-sign'),
+    examSearchInput: document.getElementById('exam-search-input'),
+    examSearchResult: document.getElementById('exam-search-result'),
+    examLevelChips: document.getElementById('exam-level-chips'),
+    examBldgCount: document.getElementById('exam-bldg-count'),
+    examSeatTotal: document.getElementById('exam-seat-total'),
+    examBuildingList: document.getElementById('exam-building-list'),
+    examAdminEditor: document.getElementById('exam-admin-editor'),
+    examSelName: document.getElementById('exam-sel-name'),
+    examIsActive: document.getElementById('exam-is-active'),
+    examLevel: document.getElementById('exam-level'),
+    examSeats: document.getElementById('exam-seats'),
+    examRoomsRange: document.getElementById('exam-rooms-range'),
+    examSeatRange: document.getElementById('exam-seat-range'),
+    btnSaveExamInfo: document.getElementById('btn-save-exam-info'),
     realMapContainer: document.getElementById('real-map-container'),
     cameraHud: document.getElementById('camera-hud'),
     controlsHint: document.getElementById('controls-hint'),
@@ -97,6 +132,7 @@
     buildingList: document.getElementById('building-list'),
     buildingCount: document.getElementById('building-count'),
     btnToggleAerial: document.getElementById('btn-toggle-aerial'),
+    btnToggleBoundary: document.getElementById('btn-toggle-boundary'),
     btnToggleContext: document.getElementById('btn-toggle-context'),
     btnToggleLabels: document.getElementById('btn-toggle-labels'),
     undoRedoGroup: document.getElementById('undo-redo-group'),
@@ -139,6 +175,7 @@
     btnEditThis: document.getElementById('btn-edit-this'),
     // Edit fields
     editName: document.getElementById('edit-name'),
+    editWallSign: document.getElementById('edit-wall-sign'),
     editSubtitle: document.getElementById('edit-subtitle'),
     editCategory: document.getElementById('edit-category'),
     editRoofType: document.getElementById('edit-roof-type'),
@@ -146,6 +183,12 @@
     editSolar: document.getElementById('edit-solar'),
     editTierEaves: document.getElementById('edit-tier-eaves'),
     editStripedAwning: document.getElementById('edit-striped-awning'),
+    editFloorHeight: document.getElementById('edit-floor-height'),
+    editWindowColor: document.getElementById('edit-window-color'),
+    editSignBg: document.getElementById('edit-sign-bg'),
+    editSignScale: document.getElementById('edit-sign-scale'),
+    editShowWindows: document.getElementById('edit-show-windows'),
+    editShowCanopy: document.getElementById('edit-show-canopy'),
     editWidth: document.getElementById('edit-width'),
     editDepth: document.getElementById('edit-depth'),
     editFloors: document.getElementById('edit-floors'),
@@ -230,57 +273,302 @@
   };
 
   // ============================================================================
-  // Storage Helpers
+  // Storage Helpers (localStorage + IndexedDB + Local Server API + Cloud)
   // ============================================================================
-  function loadCampusData() {
+  function isHttpProtocol() {
+    return window.location.protocol === 'http:' || window.location.protocol === 'https:';
+  }
+
+  function getDataTimestamp(data) {
+    if (!data || typeof data.updatedAt !== 'string') return 0;
+    const ms = Date.parse(data.updatedAt);
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+
+  function normalizeCampusData(raw) {
+    const parsed = JSON.parse(JSON.stringify(raw));
+    // Always sync updated real-world GPS coordinates (15°12'57.9"N 102°29'32.0"E)
+    parsed.coordinates = { lat: 15.216083, lng: 102.492222 };
+    // Respect 100% of user's saved layout (NEVER re-inject deleted buildings!)
+    // Only strip legacy external community shophouses if any remained from older versions
+    parsed.buildings = parsed.buildings.filter(
+      (x) => x.roofType !== 'shophouse' && x.id !== 'ctx-market' && !(x.id || '').startsWith('ctx-shop-')
+    );
+    // One-time migration: add movable internal campus roads ONLY if user's saved map doesn't have any yet
+    // Never wipe, replace, or revert existing user buildings
+    if (!parsed.migratedMovableRoads) {
+      const roadTypes = new Set(['road_concrete', 'road_asphalt', 'road_curve', 'road_tee', 'road_cross']);
+      const hasEditableRoad = parsed.buildings.some((x) => roadTypes.has(x.roofType));
+      if (!hasEditableRoad) {
+        const existingIds = new Set(parsed.buildings.map((x) => x.id));
+        DEFAULT_CAMPUS_DATA.buildings
+          .filter((x) => roadTypes.has(x.roofType) && !existingIds.has(x.id))
+          .forEach((r) => parsed.buildings.push(JSON.parse(JSON.stringify(r))));
+      }
+      parsed.migratedMovableRoads = true;
+    }
+    // Sync default wallSign & examInfo onto existing buildings if not yet set
+    parsed.buildings.forEach((b) => {
+      const def = DEFAULT_CAMPUS_DATA.buildings.find((x) => x.id === b.id);
+      if (def) {
+        if (b.wallSign === undefined && def.wallSign) b.wallSign = def.wallSign;
+        if (!b.examInfo && def.examInfo) b.examInfo = JSON.parse(JSON.stringify(def.examInfo));
+      }
+    });
+    return parsed;
+  }
+
+  function readLocalStorageCampusData() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && Array.isArray(parsed.buildings)) {
-          // Always sync updated real-world GPS coordinates (15°12'57.9"N 102°29'32.0"E)
-          parsed.coordinates = { lat: 15.216083, lng: 102.492222 };
-          // Merge newly shipped default items into older saved maps without losing user edits
-          [
-            'b-schoolsign', 'b-pinkfence-1', 'b-buddha-statue',
-            'b-stadium', 'b-stadium-stand', 'b-stadium-pond',
-            'b-wangkao-field', 'b-east-stadium-bldg', 'b-east-stadium-hall',
-            'b-campus-boundary'
-          ].forEach((newId) => {
-            if (!parsed.buildings.some((x) => x.id === newId)) {
-              const def = DEFAULT_CAMPUS_DATA.buildings.find((x) => x.id === newId);
-              if (def) parsed.buildings.push(JSON.parse(JSON.stringify(def)));
-            }
-          });
-          // Auto-upgrade Ratpracha Hall & Building 6 Parking Carport if still on old default types
-          const solarWest = parsed.buildings.find((x) => x.id === 'b-solar-west');
-          if (solarWest && solarWest.roofType === 'hip') {
-            solarWest.roofType = 'ratpracha_hall';
-            solarWest.name = 'อาคารรัฐประชาสมควร';
-            solarWest.color = '#f7d6c4';
-          }
-          const plazaEast = parsed.buildings.find((x) => x.id === 'b-plaza-east');
-          if (plazaEast && plazaEast.name.includes('ลานเต็นท์')) {
-            plazaEast.name = 'ลานจอดรถมีหลังคาหน้าอาคาร 6';
-            plazaEast.subtitle = 'โครงเหล็กจอดรถมีหลังคาโปร่ง 3 แถว • ลายแดง-ขาว';
-          }
-          return parsed;
-        }
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (parsed && Array.isArray(parsed.buildings)) {
+        return parsed;
       }
     } catch (err) {
-      console.warn('Could not load saved campus data:', err);
+      console.warn('Could not read localStorage campus data:', err);
     }
+    return null;
+  }
+
+  function loadCampusData() {
+    const parsed = readLocalStorageCampusData();
+    if (parsed) {
+      loadedFromPersistedStorage = true;
+      return normalizeCampusData(parsed);
+    }
+    loadedFromPersistedStorage = false;
     return JSON.parse(JSON.stringify(DEFAULT_CAMPUS_DATA));
   }
 
-  function saveCampusData(showNotification = false) {
+  // --- IndexedDB Helper (unlimited-capacity local fallback for large images) ---
+  function openCampusDB() {
+    return new Promise((resolve) => {
+      if (typeof indexedDB === 'undefined') {
+        resolve(null);
+        return;
+      }
+      try {
+        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (err) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbLoadCampusData() {
+    const db = await openCampusDB();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.get(STORAGE_KEY);
+        req.onsuccess = () => {
+          const val = req.result;
+          resolve(val && Array.isArray(val.buildings) ? val : null);
+        };
+        req.onerror = () => resolve(null);
+      } catch (err) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbSaveCampusData(data) {
+    const db = await openCampusDB();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        store.put(data, STORAGE_KEY);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (err) {
+        resolve(false);
+      }
+    });
+  }
+
+  // --- Local Server API Helpers (/api/load-map & /api/save-map) ---
+  async function fetchServerCampusData() {
+    if (!isHttpProtocol()) return null;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(campusData));
-      if (showNotification) showToast('💾 บันทึกข้อมูลผังโรงเรียนเรียบร้อยแล้ว');
+      const res = await fetch('/api/load-map', { method: 'GET', cache: 'no-store' });
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (json && json.ok && json.exists && json.data && Array.isArray(json.data.buildings)) {
+        return json.data;
+      }
     } catch (err) {
-      showToast('⚠️ ไม่สามารถบันทึกลงเบราว์เซอร์ได้ กรุณาส่งออกเป็นไฟล์ JSON');
+      // Ignore cleanly on static hosts (e.g. GitHub Pages) or offline
+    }
+    return null;
+  }
+
+  async function saveToServerApi(data) {
+    if (!isHttpProtocol()) return false;
+    try {
+      const res = await fetch('/api/save-map', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ data })
+      });
+      if (!res.ok) return false;
+      const json = await res.json();
+      return Boolean(json && json.ok);
+    } catch (err) {
+      // Ignore cleanly on static hosts (e.g. GitHub Pages) or file://
+      return false;
     }
   }
+
+  function scheduleServerSave(data, immediate = false) {
+    if (!isHttpProtocol()) return Promise.resolve(false);
+    clearTimeout(serverSaveTimer);
+    if (immediate) {
+      serverSaveTimer = null;
+      return saveToServerApi(data);
+    }
+    return new Promise((resolve) => {
+      serverSaveTimer = setTimeout(() => {
+        serverSaveTimer = null;
+        saveToServerApi(data).then(resolve);
+      }, 200);
+    });
+  }
+
+  function syncMirrorsWithoutRestamping(data, { syncServer = true } = {}) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (err) {
+      // QuotaExceededError on large images is fine; IndexedDB + server store it
+    }
+    idbSaveCampusData(data);
+    if (syncServer) {
+      scheduleServerSave(data, true);
+    }
+  }
+
+  function saveCampusData(showNotification = false) {
+    campusData.updatedAt = new Date().toISOString();
+    loadedFromPersistedStorage = true;
+
+    let localStorageOk = false;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(campusData));
+      localStorageOk = true;
+    } catch (err) {
+      console.warn('localStorage quota exceeded or unavailable; falling back to IndexedDB & server API:', err);
+    }
+
+    const idbPromise = idbSaveCampusData(campusData);
+    const serverPromise = scheduleServerSave(campusData, showNotification);
+
+    if (showNotification) {
+      if (localStorageOk) {
+        showToast('💾 บันทึกข้อมูลผังโรงเรียนเรียบร้อยแล้ว');
+      } else {
+        Promise.all([idbPromise, serverPromise]).then(([idbOk, serverOk]) => {
+          if (idbOk || serverOk) {
+            showToast('💾 บันทึกข้อมูลผังโรงเรียนเรียบร้อยแล้ว (จัดเก็บข้อมูลขนาดใหญ่)');
+          } else {
+            showToast('⚠️ ไม่สามารถบันทึกลงเบราว์เซอร์ได้ กรุณาส่งออกเป็นไฟล์ JSON');
+          }
+        });
+      }
+    }
+  }
+
+  async function fetchCloudCampusData() {
+    const apiUrl = getCloudApiUrl();
+    if (!apiUrl) return null;
+    try {
+      const res = await fetch(apiUrl, { method: 'GET' });
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (json && json.ok && !json.empty && json.data && Array.isArray(json.data.buildings)) {
+        return json.data;
+      }
+    } catch (err) {
+      // Ignore network/cloud errors cleanly on startup
+    }
+    return null;
+  }
+
+  async function hydrateLatestCampusData() {
+    const startUpdatedAt = getDataTimestamp(campusData);
+    const localSnapshot = readLocalStorageCampusData();
+
+    const [idbData, serverData, cloudData] = await Promise.all([
+      idbLoadCampusData(),
+      fetchServerCampusData(),
+      fetchCloudCampusData()
+    ]);
+
+    let bestData = campusData;
+    let bestTs = getDataTimestamp(campusData);
+    let bestIsPersisted = loadedFromPersistedStorage || bestTs > 0;
+    let bestSource = loadedFromPersistedStorage ? 'memory-saved' : 'default';
+
+    // If the user already made an edit while async hydration was in flight, never overwrite it
+    if (bestTs > startUpdatedAt) {
+      return;
+    }
+
+    const candidates = [
+      { source: 'localStorage', data: localSnapshot },
+      { source: 'indexedDB', data: idbData },
+      { source: 'server', data: serverData },
+      { source: 'cloud', data: cloudData }
+    ];
+
+    for (const cand of candidates) {
+      if (!cand.data || !Array.isArray(cand.data.buildings)) continue;
+      const candTs = getDataTimestamp(cand.data);
+      if (candTs > bestTs || (candTs === 0 && bestTs === 0 && !bestIsPersisted)) {
+        bestData = cand.data;
+        bestTs = candTs;
+        bestIsPersisted = true;
+        bestSource = cand.source;
+      }
+    }
+
+    if (bestSource !== 'memory-saved' && bestSource !== 'default') {
+      campusData = normalizeCampusData(bestData);
+      loadedFromPersistedStorage = true;
+      deselectBuilding();
+      rebuildAllBuildings();
+      undoStack = [JSON.stringify(campusData)];
+      redoStack = [];
+      updateUndoRedoButtons();
+    }
+
+    if (bestIsPersisted) {
+      const serverTs = getDataTimestamp(serverData);
+      const needsServerSync = !serverData || bestTs > serverTs;
+      syncMirrorsWithoutRestamping(campusData, { syncServer: needsServerSync });
+    }
+  }
+
+  window.addEventListener('pagehide', () => {
+    if (serverSaveTimer) {
+      clearTimeout(serverSaveTimer);
+      serverSaveTimer = null;
+      saveToServerApi(campusData);
+    }
+  });
 
   let toastTimer = null;
   function showToast(message) {
@@ -525,6 +813,15 @@
     vertexHandlesGroup = new THREE.Group();
     scene.add(vertexHandlesGroup);
 
+    // 3D Traffic Management & Exam Layout Overlay Groups
+    trafficOverlayGroup = new THREE.Group();
+    trafficOverlayGroup.visible = false;
+    scene.add(trafficOverlayGroup);
+
+    examOverlayGroup = new THREE.Group();
+    examOverlayGroup.visible = false;
+    scene.add(examOverlayGroup);
+
     // Selection Highlight Box
     const selGeo = new THREE.BoxGeometry(1, 1, 1);
     const selEdges = new THREE.EdgesGeometry(selGeo);
@@ -573,17 +870,45 @@
   }
 
   function buildStylizedGround() {
-    // Stylized Ground Elements covering Main Campus + Wooded Park + Football Stadium
-    const campusPad = new THREE.Mesh(
-      new THREE.PlaneGeometry(520, 310),
-      new THREE.MeshLambertMaterial({ color: 0xcbd5c0 })
-    );
-    campusPad.rotation.x = -Math.PI / 2;
-    campusPad.position.set(95, 0.01, -70);
-    campusPad.receiveShadow = true;
-    stylizedGroundGroup.add(campusPad);
+    while (stylizedGroundGroup.children.length > 0) {
+      stylizedGroundGroup.remove(stylizedGroundGroup.children[0]);
+    }
 
-    // Extended Mun River / คูเมือง sweeping from West Bridge past Main Campus all the way under the Football Stadium!
+    // Build campus ground pad matching the exact school boundary polygon (พอดีแนวรั้วขอบเขตโรงเรียน)
+    const boundary =
+      (campusData && campusData.buildings && campusData.buildings.find((b) => b.id === 'b-campus-boundary')) ||
+      (DEFAULT_CAMPUS_DATA && DEFAULT_CAMPUS_DATA.buildings && DEFAULT_CAMPUS_DATA.buildings.find((b) => b.id === 'b-campus-boundary'));
+
+    if (boundary && Array.isArray(boundary.points) && boundary.points.length >= 3) {
+      const campusShape = new THREE.Shape();
+      boundary.points.forEach(([px, pz], idx) => {
+        if (idx === 0) campusShape.moveTo(px, -pz);
+        else campusShape.lineTo(px, -pz);
+      });
+      campusShape.closePath();
+
+      const campusGeo = new THREE.ShapeGeometry(campusShape);
+      campusGeo.rotateX(-Math.PI / 2);
+      const campusPad = new THREE.Mesh(
+        campusGeo,
+        new THREE.MeshLambertMaterial({ color: 0xcbd5c0 })
+      );
+      campusPad.position.set(boundary.x || 0, 0.015, boundary.z || 0);
+      campusPad.rotation.y = THREE.MathUtils.degToRad(boundary.rotation || 0);
+      campusPad.receiveShadow = true;
+      stylizedGroundGroup.add(campusPad);
+    } else {
+      const campusPad = new THREE.Mesh(
+        new THREE.PlaneGeometry(520, 310),
+        new THREE.MeshLambertMaterial({ color: 0xcbd5c0 })
+      );
+      campusPad.rotation.x = -Math.PI / 2;
+      campusPad.position.set(95, 0.015, -70);
+      campusPad.receiveShadow = true;
+      stylizedGroundGroup.add(campusPad);
+    }
+
+    // Extended Mun River / คูเมือง sweeping from West Bridge past Main Campus all the way under the Football Stadium
     const riverShape = new THREE.Shape();
     riverShape.moveTo(-155, -75);
     riverShape.lineTo(350, -75);
@@ -601,35 +926,29 @@
       riverGeo,
       new THREE.MeshLambertMaterial({ color: 0x2c4c54 })
     );
-    riverMesh.position.y = 0.025;
+    riverMesh.position.y = 0.012;
     stylizedGroundGroup.add(riverMesh);
 
-    // Roads in Stylized Mode matching Wide Drone Orthophoto (including road to Football Stadium)
+    // Outer perimeter town roads aligned cleanly outside the school boundary fence
     const roadMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
     const addRoad = (x, z, w, d, rotDeg = 0) => {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), roadMat);
       m.rotation.x = -Math.PI / 2;
       m.rotation.z = THREE.MathUtils.degToRad(rotDeg);
-      m.position.set(x, 0.04, z);
+      m.position.set(x, 0.035, z);
       m.receiveShadow = true;
       stylizedGroundGroup.add(m);
     };
-    addRoad(0, -44, 240, 6);        // ถนนอนันทจินดา (Top main road)
-    addRoad(-110, 0, 5.5, 135);     // Western street
-    addRoad(-18, -7, 7, 74);        // Central entrance boulevard
-    addRoad(-18, -6, 62, 5);        // Cross-road south of pond & orange solar hall
-    addRoad(0, -34, 46, 4.5);       // North cross-road behind orange solar hall
-    addRoad(-24, 30, 148, 4.5);     // South riverfront road
-    addRoad(84, -3, 86, 4.5, 45);   // Diagonal SE riverfront road
-    addRoad(148, -58, 92, 4.5, 42); // Riverfront connector toward Football Stadium
-    addRoad(230, -86, 120, 4.5, 4); // Stadium south access road
-    addRoad(220, -200, 190, 5.5, 4);// North town road behind Football Stadium pond
+    // ถนนอนันทจินดา (Front main road running parallel & outside the front fence (-92,-40)->(88,-50))
+    addRoad(-2, -48.5, 196, 6, 3.18);
+    // Western street outside the western fence (-108,-16)->(-107,42)
+    addRoad(-111.5, 13, 5.5, 64, 0);
   }
 
   // ============================================================================
   // Procedural Textures & 3D Building Builder
   // ============================================================================
-  function createFacadeTexture(wallHex, floors, width) {
+  function createFacadeTexture(wallHex, floors, width, windowColor = '#7dd3fc', showWindows = true) {
     const canvas = document.createElement('canvas');
     const cols = Math.max(3, Math.round(width / 3.0));
     canvas.width = 256;
@@ -649,6 +968,7 @@
       ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
       ctx.fillRect(0, y + floorH - 9, canvas.width, 2);
 
+      if (!showWindows) continue;
       for (let c = 0; c < cols; c++) {
         const wx = c * colW + colW * 0.16;
         const ww = colW * 0.68;
@@ -658,7 +978,7 @@
         ctx.fillStyle = '#334155';
         ctx.fillRect(wx - 1.5, wy - 1.5, ww + 3, wh + 3);
 
-        ctx.fillStyle = lightingMode === 'night' ? '#fef08a' : '#7dd3fc';
+        ctx.fillStyle = lightingMode === 'night' ? '#fef08a' : (windowColor || '#7dd3fc');
         ctx.fillRect(wx, wy, ww, wh);
 
         ctx.fillStyle = 'rgba(255,255,255,0.35)';
@@ -789,7 +1109,7 @@
           layerVisibility[layer.id] = layer.visible;
           if (layer.id === 'context') {
             showSiteContext = layer.visible;
-            el.btnToggleContext.classList.toggle('active', showSiteContext);
+            if (el.btnToggleContext) el.btnToggleContext.classList.toggle('active', showSiteContext);
           }
           updateContextVisibility();
           saveCampusData(false);
@@ -867,7 +1187,7 @@
     const w = Math.max(1.5, Number(b.width) || 12);
     const d = Math.max(1.5, Number(b.depth) || 10);
     const floors = Math.max(0.5, Number(b.floors) || 1);
-    const floorHeight = 3.4;
+    const floorHeight = Math.max(2.2, Math.min(6.0, Number(b.floorHeight) || 3.4));
     const totalH = (b.roofType === 'none' || b.roofType === 'pond' || b.roofType === 'zone' || b.roofType === 'polygon') ? 0.35 : floors * floorHeight;
 
     // 0a. Custom Rectangular Area / Overlapping Zone (พื้นที่/โซนสี่เหลี่ยม)
@@ -1669,6 +1989,104 @@
       return group;
     }
 
+    // 1c-2. Seamless Flat Asphalt Roads: Straight, 90° Curve, T-Junction, 4-Way Cross (ไร้ขอบ ไร้เส้นประ ซ้อนทับเนียนไม่เกิดรอย!)
+    if (
+      b.roofType === 'road_asphalt' || b.roofType === 'road_curve' ||
+      b.roofType === 'road_tee' || b.roofType === 'road_cross'
+    ) {
+      // Tiny deterministic micro-elevation (0.0005m) prevents Z-fighting when roads overlap while staying visually flush!
+      let idHash = 0;
+      for (let i = 0; i < (b.id || '').length; i++) idHash = (idHash * 31 + b.id.charCodeAt(i)) % 97;
+      const microY = 0.14 + idHash * 0.0004;
+
+      const asphaltMat = new THREE.MeshLambertMaterial({
+        color: b.color || '#334155',
+        polygonOffset: true,
+        polygonOffsetFactor: -2 - (idHash % 5) * 0.2,
+        polygonOffsetUnits: -2
+      });
+
+      const makeFlatShapeMesh = (shape) => {
+        const geo = new THREE.ShapeGeometry(shape, 24);
+        geo.rotateX(-Math.PI / 2);
+        const m = new THREE.Mesh(geo, asphaltMat);
+        m.position.y = microY;
+        m.receiveShadow = true;
+        return m;
+      };
+
+      if (b.roofType === 'road_asphalt') {
+        const s = new THREE.Shape();
+        s.moveTo(-w / 2, -d / 2);
+        s.lineTo(w / 2, -d / 2);
+        s.lineTo(w / 2, d / 2);
+        s.lineTo(-w / 2, d / 2);
+        s.closePath();
+        group.add(makeFlatShapeMesh(s));
+      } else if (b.roofType === 'road_curve') {
+        // Smooth 90-degree curved asphalt bend (outer radius R, road width ~46% of R)
+        const R = Math.min(w, d);
+        const roadW = Math.max(3.5, Math.min(R * 0.55, 6.5));
+        const innerR = Math.max(1.2, R - roadW);
+        const cx = -R / 2;
+        const cy = -R / 2;
+        const s = new THREE.Shape();
+        s.absarc(cx, cy, R, 0, Math.PI / 2, false);
+        s.absarc(cx, cy, innerR, Math.PI / 2, 0, true);
+        s.closePath();
+        group.add(makeFlatShapeMesh(s));
+      } else if (b.roofType === 'road_tee') {
+        // Seamless unified T-junction (สามแยก) with smooth rounded inner corners
+        const rw = Math.min(w * 0.42, d * 0.52, 6.5);
+        const hrw = rw / 2;
+        const hw = w / 2;
+        const hd = d / 2;
+        const cr = Math.min(2.2, (hw - hrw) * 0.45, (hd - hrw) * 0.45);
+        const s = new THREE.Shape();
+        s.moveTo(-hw, hrw);
+        s.lineTo(hw, hrw);
+        s.lineTo(hw, -hrw);
+        s.lineTo(hrw + cr, -hrw);
+        s.quadraticCurveTo(hrw, -hrw, hrw, -hrw - cr);
+        s.lineTo(hrw, -hd);
+        s.lineTo(-hrw, -hd);
+        s.lineTo(-hrw, -hrw - cr);
+        s.quadraticCurveTo(-hrw, -hrw, -hrw - cr, -hrw);
+        s.lineTo(-hw, -hrw);
+        s.closePath();
+        group.add(makeFlatShapeMesh(s));
+      } else {
+        // Seamless unified 4-Way Cross Intersection (สี่แยก) with smooth rounded inner corners
+        const rw = Math.min(w * 0.42, d * 0.42, 6.5);
+        const hrw = rw / 2;
+        const hw = w / 2;
+        const hd = d / 2;
+        const cr = Math.min(2.2, (hw - hrw) * 0.45, (hd - hrw) * 0.45);
+        const s = new THREE.Shape();
+        s.moveTo(-hrw, hd);
+        s.lineTo(hrw, hd);
+        s.lineTo(hrw, hrw + cr);
+        s.quadraticCurveTo(hrw, hrw, hrw + cr, hrw);
+        s.lineTo(hw, hrw);
+        s.lineTo(hw, -hrw);
+        s.lineTo(hrw + cr, -hrw);
+        s.quadraticCurveTo(hrw, -hrw, hrw, -hrw - cr);
+        s.lineTo(hrw, -hd);
+        s.lineTo(-hrw, -hd);
+        s.lineTo(-hrw, -hrw - cr);
+        s.quadraticCurveTo(-hrw, -hrw, -hrw - cr, -hrw);
+        s.lineTo(-hw, -hrw);
+        s.lineTo(-hw, hrw);
+        s.lineTo(-hrw - cr, hrw);
+        s.quadraticCurveTo(-hrw, hrw, -hrw, hrw + cr);
+        s.closePath();
+        group.add(makeFlatShapeMesh(s));
+      }
+
+      group.userData.totalHeight = 0.45;
+      return group;
+    }
+
     // 1d. Lighting Poles & CCTV (เสาไฟเดี่ยว, เสาส่องถนน, กล้องวงจรปิด)
     if (b.roofType === 'lamp_single') {
       const h = Math.max(3.2, floors * 3.0);
@@ -1881,6 +2299,7 @@
       group.add(roof);
 
       group.userData.totalHeight = 0.4 + bodyH + roofH;
+      attachWallNameplate(group, b, w, d, 0.4 + bodyH);
       return group;
     }
 
@@ -1912,6 +2331,7 @@
       group.add(roof);
 
       group.userData.totalHeight = 0.5 + bodyH + roofH;
+      attachWallNameplate(group, b, r * 1.9, r * 1.9, 0.5 + bodyH);
       return group;
     }
 
@@ -1978,6 +2398,7 @@
       group.add(roof);
 
       group.userData.totalHeight = 0.45 + colH + roofH;
+      attachWallNameplate(group, b, w, d, 0.45 + colH);
       return group;
     }
 
@@ -2332,6 +2753,348 @@
       });
 
       group.userData.totalHeight = roofY + roofH;
+      attachWallNameplate(group, b, w, d, roofY);
+      return group;
+    }
+
+    // 1n. White Steel Lattice Welcome Truss Arch with 5 Signboards (ซุ้มโครงเหล็กต้อนรับ 5 ป้าย)
+    if (b.roofType === 'welcome_truss') {
+      const h = Math.max(5.5, floors * 3.0);
+      const trussMat = new THREE.MeshStandardMaterial({ color: b.color || '#f8fafc', metalness: 0.45, roughness: 0.35 });
+      const darkMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+
+      // Two lattice tower legs (left & right)
+      [-w / 2 + 0.7, w / 2 - 0.7].forEach((lx) => {
+        [[-0.45, -0.45], [0.45, -0.45], [-0.45, 0.45], [0.45, 0.45]].forEach(([ox, oz]) => {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, h + 1.1, 0.14), trussMat);
+          post.position.set(lx + ox, (h + 1.1) / 2, oz);
+          post.castShadow = true;
+          group.add(post);
+        });
+        for (let r = 0.8; r < h + 0.8; r += 1.0) {
+          const rung = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.1, 0.95), trussMat);
+          rung.position.set(lx, r, 0);
+          group.add(rung);
+        }
+      });
+
+      // Horizontal overhead lattice beam
+      [h - 0.5, h + 0.4].forEach((by) => {
+        [-0.38, 0.38].forEach((bz) => {
+          const chord = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, 0.14), trussMat);
+          chord.position.set(0, by, bz);
+          chord.castShadow = true;
+          group.add(chord);
+        });
+      });
+      const struts = Math.max(8, Math.round(w * 0.9));
+      for (let i = 0; i <= struts; i++) {
+        const sx = -w / 2 + 0.7 + (i / struts) * (w - 1.4);
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 0.8), trussMat);
+        strut.position.set(sx, h - 0.05, 0);
+        group.add(strut);
+      }
+
+      // 5 Mounted Signboards across center: Thai Blue | White | Crest | White | English Blue
+      const makeSignBoard = (bg, txt1, txt2, isCrest = false) => {
+        const c = document.createElement('canvas');
+        c.width = 256; c.height = 128;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = bg; ctx.fillRect(0, 0, 256, 128);
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 6; ctx.strokeRect(3, 3, 250, 122);
+        if (isCrest) {
+          ctx.fillStyle = '#991b1b';
+          ctx.beginPath(); ctx.arc(128, 64, 38, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '700 32px Prompt, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText('พ.ว.', 128, 66);
+        } else {
+          ctx.fillStyle = bg === '#ffffff' ? '#1e3a8a' : '#ffffff';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.font = '700 34px Prompt, sans-serif';
+          ctx.fillText(txt1, 128, txt2 ? 46 : 64, 230);
+          if (txt2) {
+            ctx.font = '600 24px Prompt, sans-serif';
+            ctx.fillText(txt2, 128, 88, 230);
+          }
+        }
+        return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c) });
+      };
+
+      const blueHex = b.roofColor || '#1e3a8a';
+      const boards = [
+        { x: -w * 0.25, bw: w * 0.19, bh: 1.35, mat: makeSignBoard(blueHex, 'ยินดีต้อนรับ', 'สู่โรงเรียนพิมายวิทยา') },
+        { x: -w * 0.1, bw: w * 0.085, bh: 1.15, mat: makeSignBoard('#ffffff', 'สพฐ.', '') },
+        { x: 0, bw: w * 0.095, bh: 1.35, mat: makeSignBoard('#ffffff', '', '', true) },
+        { x: w * 0.1, bw: w * 0.085, bh: 1.15, mat: makeSignBoard('#ffffff', 'TH', '') },
+        { x: w * 0.25, bw: w * 0.19, bh: 1.35, mat: makeSignBoard(blueHex, 'WELCOME TO', 'PHIMAIWITTAYA') }
+      ];
+      boards.forEach((bd) => {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(bd.bw + 0.1, bd.bh + 0.1, 0.22), darkMat);
+        frame.position.set(bd.x, h - 0.05, 0);
+        group.add(frame);
+        [0.12, -0.12].forEach((fz) => {
+          const face = new THREE.Mesh(new THREE.PlaneGeometry(bd.bw, bd.bh), bd.mat);
+          face.position.set(bd.x, h - 0.05, fz);
+          if (fz < 0) face.rotation.y = Math.PI;
+          group.add(face);
+        });
+      });
+
+      group.userData.totalHeight = h + 1.2;
+      return group;
+    }
+
+    // 1o. Curved Brick-Framed School Sign Wall (ป้ายโค้งอิฐแดง โรงเรียนพิมายวิทยา)
+    if (b.roofType === 'brick_sign') {
+      const h = Math.max(2.6, floors * 2.8);
+      const brickMat = new THREE.MeshLambertMaterial({ color: b.color || '#b4533c' });
+      const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+
+      // Curved brick wall body (built from 5 angled segments to create authentic gentle curve)
+      const segs = 5;
+      const segW = w / segs;
+      for (let i = 0; i < segs; i++) {
+        const t = (i / (segs - 1)) - 0.5; // -0.5 .. +0.5
+        const sx = t * (w - segW);
+        const sz = (t * t) * 1.8;
+        const rotY = -t * 0.35;
+        const wallSeg = new THREE.Mesh(new THREE.BoxGeometry(segW + 0.25, h, d * 0.55), brickMat);
+        wallSeg.position.set(sx, h / 2, sz);
+        wallSeg.rotation.y = rotY;
+        wallSeg.castShadow = true;
+        wallSeg.receiveShadow = true;
+        group.add(wallSeg);
+      }
+
+      // White front recessed panel with bold pink-red Thai text
+      const c = document.createElement('canvas');
+      c.width = 768; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#f8fafc'; ctx.fillRect(0, 0, 768, 256);
+      ctx.fillStyle = b.roofColor || '#db2777';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '700 88px Prompt, Tahoma, sans-serif';
+      ctx.fillText('โรงเรียนพิมายวิทยา', 384, 108, 720);
+      ctx.font = '600 44px Prompt, Tahoma, sans-serif';
+      ctx.fillText('กระทรวงศึกษาธิการ', 384, 194, 680);
+
+      const panel = new THREE.Mesh(
+        new THREE.PlaneGeometry(w * 0.84, h * 0.72),
+        new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c) })
+      );
+      panel.position.set(0, h * 0.52, d * 0.3 + 0.14);
+      group.add(panel);
+
+      // Brick side piers
+      [-w / 2, w / 2].forEach((px) => {
+        const pier = new THREE.Mesh(new THREE.BoxGeometry(0.95, h + 0.35, d * 0.72), brickMat);
+        pier.position.set(px, (h + 0.35) / 2, 0.45);
+        pier.castShadow = true;
+        group.add(pier);
+      });
+
+      group.userData.totalHeight = h + 0.5;
+      return group;
+    }
+
+    // 1p. 9-Flagpole Ceremonial Granite Plaza (แท่นเสาธง 9 เสา: เสากลางสูง + บริวารข้างละ 4 เสา)
+    if (b.roofType === 'flag_plaza_9') {
+      const darkStone = new THREE.MeshLambertMaterial({ color: b.color || '#1e293b' });
+      const poleMat = new THREE.MeshStandardMaterial({ color: b.roofColor || '#e2e8f0', metalness: 0.65, roughness: 0.25 });
+
+      // 3-step dark granite podium
+      for (let i = 0; i < 3; i++) {
+        const step = new THREE.Mesh(new THREE.BoxGeometry(w - i * 1.1, 0.3, d - i * 0.8), darkStone);
+        step.position.y = 0.15 + i * 0.3;
+        step.castShadow = true;
+        step.receiveShadow = true;
+        group.add(step);
+      }
+
+      // Shared Thai Flag Canvas Texture
+      const fc = document.createElement('canvas');
+      fc.width = 90; fc.height = 60;
+      const fctx = fc.getContext('2d');
+      fctx.fillStyle = '#dc2626'; fctx.fillRect(0, 0, 90, 10);
+      fctx.fillStyle = '#ffffff'; fctx.fillRect(0, 10, 90, 10);
+      fctx.fillStyle = '#1e3a8a'; fctx.fillRect(0, 20, 90, 20);
+      fctx.fillStyle = '#ffffff'; fctx.fillRect(0, 40, 90, 10);
+      fctx.fillStyle = '#dc2626'; fctx.fillRect(0, 50, 90, 10);
+      const flagTex = new THREE.CanvasTexture(fc);
+      const flagMat = new THREE.MeshLambertMaterial({ map: flagTex, side: THREE.DoubleSide });
+
+      const mainH = Math.max(10, floors * 3.4);
+      const sideH = mainH * 0.58;
+      const podiumTop = 0.9;
+
+      // 9 Flagpoles: center (i = 0) tall, 4 left & 4 right shorter
+      for (let i = -4; i <= 4; i++) {
+        const isCenter = i === 0;
+        const px = (i / 4.5) * (w * 0.44);
+        const ph = isCenter ? mainH : sideH;
+        const r = isCenter ? 0.13 : 0.08;
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.7, r, ph, 8), poleMat);
+        pole.position.set(px, podiumTop + ph / 2, 0);
+        pole.castShadow = true;
+        group.add(pole);
+
+        const fw = isCenter ? 3.2 : 1.7;
+        const fh = isCenter ? 2.0 : 1.1;
+        const fm = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh, 6, 2), flagMat);
+        fm.position.set(px + fw / 2, podiumTop + ph - fh / 2 - 0.15, 0);
+        group.add(fm);
+        flagMeshes.push(fm);
+      }
+
+      group.userData.totalHeight = podiumTop + mainH + 0.5;
+      return group;
+    }
+
+    // 1q. Twin-Pole High-Voltage Electrical Transformer (เสาหม้อแปลงไฟฟ้าแรงสูงคู่)
+    if (b.roofType === 'transformer_pole') {
+      const h = Math.max(6.5, floors * 3.2);
+      const concMat = new THREE.MeshLambertMaterial({ color: b.color || '#cbd5e1' });
+      const steelMat = new THREE.MeshStandardMaterial({ color: b.roofColor || '#64748b', metalness: 0.55, roughness: 0.4 });
+      const insMat = new THREE.MeshLambertMaterial({ color: 0x7c2d12 });
+
+      const span = Math.max(2.4, w * 0.65);
+      // Twin concrete poles
+      [-span / 2, span / 2].forEach((px) => {
+        const pole = new THREE.Mesh(new THREE.BoxGeometry(0.32, h, 0.32), concMat);
+        pole.position.set(px, h / 2, 0);
+        pole.castShadow = true;
+        group.add(pole);
+      });
+
+      // Platform beam + 2 upper cross-arms
+      const platY = h * 0.48;
+      const platform = new THREE.Mesh(new THREE.BoxGeometry(span + 0.9, 0.38, 0.85), concMat);
+      platform.position.set(0, platY, 0);
+      platform.castShadow = true;
+      group.add(platform);
+
+      [h * 0.78, h * 0.92].forEach((cy) => {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(span + 0.8, 0.18, 0.22), concMat);
+        arm.position.set(0, cy, 0);
+        group.add(arm);
+        [-span * 0.35, 0, span * 0.35].forEach((ix) => {
+          const ins = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.38, 8), insMat);
+          ins.position.set(ix, cy + 0.25, 0);
+          group.add(ins);
+        });
+      });
+
+      // Steel electrical transformer box mounted on platform
+      const txBox = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.35, 1.05), steelMat);
+      txBox.position.set(0, platY + 0.88, 0);
+      txBox.castShadow = true;
+      group.add(txBox);
+
+      // Lower control cabinet on left pole
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.05, 0.45), concMat);
+      cab.position.set(-span / 2, 2.2, 0.3);
+      group.add(cab);
+
+      group.userData.totalHeight = h + 0.6;
+      return group;
+    }
+
+    // 1r. A-Frame Gable Monk Shrine Pavilion (ศาลาหลวงพ่อทรงจั่วสามเหลี่ยม A-Frame)
+    if (b.roofType === 'aframe_shrine') {
+      const tileMat = new THREE.MeshLambertMaterial({ color: 0xc2956b });
+      const whiteMat = new THREE.MeshLambertMaterial({ color: b.color || '#f8fafc' });
+      const darkRoofMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+      const goldMat = new THREE.MeshStandardMaterial({ color: b.roofColor || '#d97706', metalness: 0.65, roughness: 0.3 });
+      const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x3f3a36, metalness: 0.4, roughness: 0.5 });
+
+      // 3-step warm-brown tiled platform
+      for (let i = 0; i < 3; i++) {
+        const step = new THREE.Mesh(new THREE.BoxGeometry(w - i * 0.6, 0.24, d - i * 0.6), tileMat);
+        step.position.y = 0.12 + i * 0.24;
+        step.receiveShadow = true;
+        step.castShadow = true;
+        group.add(step);
+      }
+
+      const deckY = 0.72;
+      const peakH = Math.max(4.8, floors * 3.4);
+
+      // 4 White Roman-style inner columns
+      const colH = peakH * 0.56;
+      [-w * 0.22, w * 0.22].forEach((cx) => {
+        [-d * 0.24, d * 0.24].forEach((cz) => {
+          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, colH, 12), whiteMat);
+          col.position.set(cx, deckY + colH / 2, cz);
+          col.castShadow = true;
+          group.add(col);
+        });
+      });
+
+      // Steep White A-Frame Roof Slopes sweeping down to platform!
+      const slopeLen = Math.hypot(w * 0.46, peakH);
+      const slopeAng = Math.atan2(peakH, w * 0.46);
+      [-1, 1].forEach((side) => {
+        const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(slopeLen, 0.34, d * 0.82), darkRoofMat);
+        roofSlab.position.set(side * (w * 0.23), deckY + peakH / 2, 0);
+        roofSlab.rotation.z = -side * slopeAng;
+        roofSlab.castShadow = true;
+        group.add(roofSlab);
+
+        // Thick white front & back A-frame fascia beams
+        [-d * 0.41, d * 0.41].forEach((fz) => {
+          const beam = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.2, 0.48, 0.28), whiteMat);
+          beam.position.set(side * (w * 0.23), deckY + peakH / 2, fz);
+          beam.rotation.z = -side * slopeAng;
+          beam.castShadow = true;
+          group.add(beam);
+        });
+      });
+
+      // White upper gable wall + Golden Triangular Pediment Relief (หน้าบันสีทอง)
+      const gableShape = new THREE.Shape();
+      gableShape.moveTo(-w * 0.24, 0);
+      gableShape.lineTo(0, peakH * 0.42);
+      gableShape.lineTo(w * 0.24, 0);
+      gableShape.closePath();
+      const gableMesh = new THREE.Mesh(new THREE.ShapeGeometry(gableShape), whiteMat);
+      gableMesh.position.set(0, deckY + colH, d * 0.36);
+      group.add(gableMesh);
+
+      const goldTri = new THREE.Shape();
+      goldTri.moveTo(-w * 0.13, 0);
+      goldTri.lineTo(0, peakH * 0.24);
+      goldTri.lineTo(w * 0.13, 0);
+      goldTri.closePath();
+      const goldMesh = new THREE.Mesh(new THREE.ShapeGeometry(goldTri), goldMat);
+      goldMesh.position.set(0, deckY + colH + 0.35, d * 0.38);
+      group.add(goldMesh);
+
+      // White Altar Table + Seated Bronze Monk Statue in Saffron-Gold Robe!
+      const altar = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.9, 1.1), whiteMat);
+      altar.position.set(0, deckY + 0.45, 0.2);
+      altar.castShadow = true;
+      group.add(altar);
+
+      const baseSeat = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.45, 0.9), bronzeMat);
+      baseSeat.position.set(0, deckY + 1.12, -0.1);
+      group.add(baseSeat);
+      const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.44, 0.85, 10), goldMat);
+      torso.position.set(0, deckY + 1.72, -0.1);
+      group.add(torso);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), bronzeMat);
+      head.position.set(0, deckY + 2.3, -0.1);
+      group.add(head);
+
+      // Twin White-Flower Vases flanking the statue
+      const flwWhite = new THREE.MeshLambertMaterial({ color: 0xffffff });
+      [-1.15, 1.15].forEach((vx) => {
+        const flw = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 1), flwWhite);
+        flw.position.set(vx, deckY + 1.45, -0.1);
+        group.add(flw);
+      });
+
+      group.userData.totalHeight = deckY + peakH + 0.5;
       return group;
     }
 
@@ -2467,6 +3230,7 @@
       group.position.set(b.x, 0, b.z);
       group.rotation.y = THREE.MathUtils.degToRad(b.rotation || 0);
       group.userData.totalHeight = colH + radius * 0.44 + 0.6;
+      attachWallNameplate(group, b, w, d, colH + 0.4);
       return group;
     }
 
@@ -2499,7 +3263,10 @@
       // Enclosed upper floors (floors - 1)
       const upperFloors = Math.max(0.5, floors - 1);
       const upperH = upperFloors * floorHeight;
-      const facadeTex = createFacadeTexture(b.color || '#f8fafc', Math.max(1, Math.round(upperFloors)), w);
+      const facadeTex = createFacadeTexture(
+        b.color || '#f8fafc', Math.max(1, Math.round(upperFloors)), w,
+        b.windowColor || '#7dd3fc', b.showWindows !== false
+      );
       const wallMatFront = new THREE.MeshLambertMaterial({ map: facadeTex });
       const upperBody = new THREE.Mesh(
         new THREE.BoxGeometry(w, upperH, d),
@@ -2510,7 +3277,10 @@
       upperBody.receiveShadow = true;
       group.add(upperBody);
     } else {
-      const facadeTex = createFacadeTexture(b.color || '#f8fafc', Math.max(1, Math.round(floors)), w);
+      const facadeTex = createFacadeTexture(
+        b.color || '#f8fafc', Math.max(1, Math.round(floors)), w,
+        b.windowColor || '#7dd3fc', b.showWindows !== false
+      );
       const wallMatFront = new THREE.MeshLambertMaterial({ map: facadeTex });
       const body = new THREE.Mesh(
         new THREE.BoxGeometry(w, totalH, d),
@@ -2520,6 +3290,18 @@
       body.castShadow = true;
       body.receiveShadow = true;
       group.add(body);
+    }
+
+    // Optional Front Entrance Canopy (กันสาดมุขหน้าทางเข้า)
+    if (b.showCanopy) {
+      const canopyW = Math.min(w * 0.4, 7);
+      const canopy = new THREE.Mesh(
+        new THREE.BoxGeometry(canopyW, 0.35, 2.6),
+        new THREE.MeshLambertMaterial({ color: b.roofColor || '#991b1b' })
+      );
+      canopy.position.set(0, Math.min(3.3, floorHeight), d / 2 + 1.2);
+      canopy.castShadow = true;
+      group.add(canopy);
     }
 
     const roofMat = new THREE.MeshLambertMaterial({ color: b.roofColor || '#991b1b' });
@@ -2618,7 +3400,63 @@
     group.position.set(b.x, 0, b.z);
     group.rotation.y = THREE.MathUtils.degToRad(b.rotation || 0);
     group.userData.totalHeight = roofY + roofHeight;
+
+    // 3D Wall-Mounted Building Nameplate (ชื่ออาคารติดอยู่บนผนังอาคาร เช่น อาคาร 1)
+    attachWallNameplate(group, b, w, d, roofY);
+
     return group;
+  }
+
+  function getWallSignText(b) {
+    if (b.wallSign === '-') return '';
+    if (b.wallSign && b.wallSign.trim()) return b.wallSign.trim();
+    return (b.name || '').trim();
+  }
+
+  function attachWallNameplate(group, b, w, d, roofY) {
+    const label = getWallSignText(b);
+    if (!label) return;
+
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = b.signBg || '#7f1d1d';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, 502, 118);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const fontSize = label.length <= 14 ? 54 : (label.length <= 24 ? 42 : 34);
+    ctx.font = `700 ${fontSize}px Prompt, Tahoma, sans-serif`;
+    ctx.fillText(label, 256, 68, 472);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.anisotropy = 4;
+    const mat = new THREE.MeshBasicMaterial({ map: tex });
+    const sc = Number(b.signScale) || 1;
+    const plateW = Math.min(w * 0.7, 8.2 * sc);
+    const plateH = Math.min(2.4, plateW * 0.24);
+    const py = Math.max(2.6, roofY - plateH * 0.65);
+
+    // Mount on both long walls (+Z and -Z) so readable from either side
+    [1, -1].forEach((side) => {
+      const plaque = new THREE.Mesh(new THREE.PlaneGeometry(plateW, plateH), mat);
+      plaque.position.set(0, py, side * (d / 2 + 0.08));
+      if (side < 0) plaque.rotation.y = Math.PI;
+      group.add(plaque);
+    });
+
+    // Also mount on the end wall (+X) facing the front/pond road when building is wide
+    if (d >= 6) {
+      const endW = Math.min(d * 0.72, 6.2);
+      const endH = endW * 0.25;
+      const endPlaque = new THREE.Mesh(new THREE.PlaneGeometry(endW, endH), mat);
+      endPlaque.position.set(w / 2 + 0.08, py, 0);
+      endPlaque.rotation.y = Math.PI / 2;
+      group.add(endPlaque);
+    }
   }
 
   function rebuildAllBuildings() {
@@ -2631,6 +3469,7 @@
     labelElements.clear();
 
     campusData.buildings.forEach((b) => addBuildingToScene(b));
+    buildStylizedGround();
 
     renderLayerManager();
     updateContextVisibility();
@@ -2642,6 +3481,10 @@
     campusData.buildings.forEach((b) => {
       const mesh = buildingMeshes.get(b.id);
       if (!mesh) return;
+      if (b.id === 'b-campus-boundary') {
+        mesh.visible = showBoundaryOverlay;
+        return;
+      }
       const layerId = getItemLayerId(b);
       const layerObj = getLayerObj(layerId);
       const layerOn = layerObj ? layerObj.visible : (layerVisibility[layerId] !== false);
@@ -2657,14 +3500,16 @@
     const layerId = getItemLayerId(b);
     const layerObj = getLayerObj(layerId);
     const layerOn = layerObj ? layerObj.visible : (layerVisibility[layerId] !== false);
-    mesh.visible = layerId === 'context' ? (showSiteContext && layerOn) : layerOn;
+    mesh.visible = b.id === 'b-campus-boundary'
+      ? showBoundaryOverlay
+      : (layerId === 'context' ? (showSiteContext && layerOn) : layerOn);
     buildingsGroup.add(mesh);
     buildingMeshes.set(b.id, mesh);
 
     const lbl = document.createElement('div');
     lbl.className = 'map-label';
     lbl.textContent = b.name;
-    lbl.style.fontSize = `${el.custLabelSize ? el.custLabelSize.value : 11}px`;
+    lbl.style.fontSize = `${el.custLabelSize ? el.custLabelSize.value : 9}px`;
     el.labelsLayer.appendChild(lbl);
     labelElements.set(b.id, lbl);
   }
@@ -2685,6 +3530,7 @@
 
     const lbl = labelElements.get(id);
     if (lbl) lbl.textContent = b.name;
+    if (id === 'b-campus-boundary') buildStylizedGround();
 
     renderLayerManager();
     updateContextVisibility();
@@ -2930,6 +3776,14 @@
           posAttr.setZ(i, Math.sin(vx * 2.2 - time) * 0.22 * factor);
         }
         posAttr.needsUpdate = true;
+      });
+    }
+
+    // Subtle animated pulse on Traffic Flow Arrows when in Traffic Mode
+    if (appMode === 'traffic' && trafficAnimatedArrows.length > 0) {
+      const t = now * 0.005;
+      trafficAnimatedArrows.forEach((arrow, idx) => {
+        arrow.position.y = 0.85 + Math.sin(t + idx * 0.6) * 0.28;
       });
     }
 
@@ -3329,6 +4183,14 @@
     const b = campusData.buildings.find((item) => item.id === id);
     if (!b) return;
 
+    if (appMode === 'exam') {
+      populateExamAdminEditor(b);
+      updateSelectionVisual();
+      renderExamSidebar();
+      if (shouldFocus) focusOnBuilding(id);
+      return;
+    }
+
     el.inspector.classList.remove('hidden');
     populateInspector(b);
     updateSelectionVisual();
@@ -3351,6 +4213,7 @@
       el.inspectorEdit.classList.remove('hidden');
 
       el.editName.value = b.name || '';
+      if (el.editWallSign) el.editWallSign.value = b.wallSign || '';
       el.editSubtitle.value = b.subtitle || '';
       el.editCategory.value = b.category || 'academic';
       el.editRoofType.value = b.roofType || 'gable';
@@ -3358,6 +4221,12 @@
       el.editSolar.checked = Boolean(b.hasSolar);
       el.editTierEaves.checked = Boolean(b.hasTierEaves);
       el.editStripedAwning.checked = Boolean(b.hasStripedAwning);
+      if (el.editFloorHeight) el.editFloorHeight.value = Number(b.floorHeight) || 3.4;
+      if (el.editWindowColor) el.editWindowColor.value = b.windowColor || '#7dd3fc';
+      if (el.editSignBg) el.editSignBg.value = b.signBg || '#7f1d1d';
+      if (el.editSignScale) el.editSignScale.value = String(b.signScale || 1);
+      if (el.editShowWindows) el.editShowWindows.checked = b.showWindows !== false;
+      if (el.editShowCanopy) el.editShowCanopy.checked = Boolean(b.showCanopy);
       el.editWidth.value = b.width;
       el.editDepth.value = b.depth;
       el.editFloors.value = b.floors;
@@ -3591,7 +4460,18 @@
     const b = campusData.buildings.find((item) => item.id === selectedId);
     if (!b) return;
 
+    const prevName = b.name;
+    const prevWallSign = b.wallSign || '';
     b.name = el.editName.value.trim() || 'อาคารไม่มีชื่อ';
+    if (el.editWallSign) {
+      const nextWallSign = el.editWallSign.value.trim();
+      if (b.name !== prevName && nextWallSign !== '-' && nextWallSign === prevWallSign) {
+        b.wallSign = '';
+        el.editWallSign.value = '';
+      } else {
+        b.wallSign = nextWallSign;
+      }
+    }
     b.subtitle = el.editSubtitle.value.trim();
     b.category = el.editCategory.value;
     b.roofType = el.editRoofType.value;
@@ -3599,6 +4479,12 @@
     b.hasSolar = el.editSolar.checked;
     b.hasTierEaves = el.editTierEaves.checked;
     b.hasStripedAwning = el.editStripedAwning.checked;
+    if (el.editFloorHeight) b.floorHeight = Math.max(2.2, Math.min(6.0, Number(el.editFloorHeight.value) || 3.4));
+    if (el.editWindowColor) b.windowColor = el.editWindowColor.value;
+    if (el.editSignBg) b.signBg = el.editSignBg.value;
+    if (el.editSignScale) b.signScale = Number(el.editSignScale.value) || 1;
+    if (el.editShowWindows) b.showWindows = el.editShowWindows.checked;
+    if (el.editShowCanopy) b.showCanopy = el.editShowCanopy.checked;
     b.width = Math.max(1, Number(el.editWidth.value) || 4);
     b.depth = Math.max(1, Number(el.editDepth.value) || 4);
     b.floors = Math.max(0.5, Math.min(8, Number(el.editFloors.value) || 1));
@@ -3702,6 +4588,208 @@
   }
 
   // ============================================================================
+  // Traffic Management Mode (โหมดจัดการจราจรในโรงเรียน)
+  // ============================================================================
+  function rebuildTrafficOverlay() {
+    if (!trafficOverlayGroup) return;
+    while (trafficOverlayGroup.children.length > 0) {
+      trafficOverlayGroup.remove(trafficOverlayGroup.children[0]);
+    }
+    trafficAnimatedArrows.length = 0;
+
+    const showArrows = !el.chkTrfArrows || el.chkTrfArrows.checked;
+    const showDropoff = !el.chkTrfDropoff || el.chkTrfDropoff.checked;
+    const showNopark = !el.chkTrfNopark || el.chkTrfNopark.checked;
+
+    const addArrow = (x, z, rotDeg, colorHex) => {
+      const grp = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.25, 3.2), mat);
+      shaft.position.z = -1.2;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(1.4, 2.4, 3), mat);
+      head.rotation.x = Math.PI / 2;
+      head.position.z = 1.4;
+      grp.add(shaft, head);
+      grp.position.set(x, 0.85, z);
+      grp.rotation.y = THREE.MathUtils.degToRad(rotDeg);
+      trafficOverlayGroup.add(grp);
+      trafficAnimatedArrows.push(grp);
+    };
+
+    const addZoneBox = (x, z, w, d, colorHex) => {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 0.22, d),
+        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.42 })
+      );
+      m.position.set(x, 0.25, z);
+      trafficOverlayGroup.add(m);
+      const bdr = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(w, 0.26, d)),
+        new THREE.LineBasicMaterial({ color: colorHex })
+      );
+      bdr.position.set(x, 0.28, z);
+      trafficOverlayGroup.add(bdr);
+    };
+
+    if (showArrows) {
+      if (currentTrafficPlan === 'rush') {
+        // Green One-Way Entry: Main Gate -> Central Boulevard -> Riverfront
+        [[-18, -34, 0], [-18, -20, 0], [-18, -6, 0], [-18, 10, 0], [-18, 22, 0]].forEach(([x, z, r]) => addArrow(x, z, r, 0x16a34a));
+        // Blue Exit Flow: Riverfront -> West Exit & East Exit
+        [[-36, 30, 270], [-58, 30, 270], [-82, 30, 270], [4, 30, 90], [28, 30, 90], [52, 24, 50], [74, 6, 45]].forEach(([x, z, r]) => addArrow(x, z, r, 0x2563eb));
+      } else if (currentTrafficPlan === 'normal') {
+        // Limited entry around front pond loop & parking
+        [[-18, -34, 0], [-18, -20, 0], [-6, -33.5, 90], [10, -33.5, 90]].forEach(([x, z, r]) => addArrow(x, z, r, 0x16a34a));
+        [[-18, -10, 180], [-30, -5.5, 270]].forEach(([x, z, r]) => addArrow(x, z, r, 0x2563eb));
+      } else {
+        // Event / Exam day: Divert traffic to East Parking & West Gate
+        [[12, -33.5, 90], [32, -33.5, 90], [-83, -24, 0], [-83, -8, 0]].forEach(([x, z, r]) => addArrow(x, z, r, 0x16a34a));
+        [[56, -33.5, 90], [-83, 18, 180]].forEach(([x, z, r]) => addArrow(x, z, r, 0x2563eb));
+      }
+    }
+
+    if (showDropoff) {
+      addZoneBox(-18, -28, 8, 9, 0xf59e0b); // Front Gate Drop-Off
+      if (currentTrafficPlan === 'rush') {
+        addZoneBox(-18, 14, 7.5, 14, 0xf59e0b); // Central Boulevard Drop-Off
+      } else {
+        addZoneBox(35, -23, 20, 14, 0xf59e0b); // East Carport Parking Drop-Off
+      }
+    }
+
+    if (showNopark) {
+      addZoneBox(-36, -6, 18, 5, 0xdc2626); // Pedestrian crossing near pond
+      if (currentTrafficPlan === 'event') {
+        addZoneBox(-18, 6, 8, 34, 0xdc2626); // Closed central boulevard on event/exam day
+      }
+    }
+  }
+
+  // ============================================================================
+  // Exam Building Layout Mode (โหมดจัดผังอาคารสอบ)
+  // ============================================================================
+  const EXAM_LEVEL_COLORS = {
+    'ม.ต้น': '#2563eb',
+    'ม.ปลาย': '#7c3aed',
+    'สอบเข้า': '#ea580c'
+  };
+
+  function rebuildExamOverlay() {
+    if (!examOverlayGroup) return;
+    while (examOverlayGroup.children.length > 0) {
+      examOverlayGroup.remove(examOverlayGroup.children[0]);
+    }
+
+    campusData.buildings.forEach((b) => {
+      if (!b.examInfo || !b.examInfo.active) return;
+      if (currentExamLevelFilter !== 'all' && b.examInfo.level !== currentExamLevelFilter) return;
+
+      const mesh = buildingMeshes.get(b.id);
+      const h = (mesh && mesh.userData.totalHeight) ? mesh.userData.totalHeight : 12;
+      const colHex = EXAM_LEVEL_COLORS[b.examInfo.level] || '#2563eb';
+
+      // Glowing 3D wireframe box around exam building
+      const box = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(b.width + 2.4, h + 1.4, b.depth + 2.4)),
+        new THREE.LineBasicMaterial({ color: colHex })
+      );
+      box.position.set(b.x, (h + 1.4) / 2, b.z);
+      box.rotation.y = THREE.MathUtils.degToRad(b.rotation || 0);
+      examOverlayGroup.add(box);
+
+      // 3D Roof Exam Banner Plaque
+      const c = document.createElement('canvas');
+      c.width = 512; c.height = 160;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = colHex; ctx.fillRect(0, 0, 512, 160);
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 10; ctx.strokeRect(5, 5, 502, 150);
+      ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '700 44px Prompt, Tahoma, sans-serif';
+      ctx.fillText(`${b.wallSign || b.name.slice(0, 16)} (${b.examInfo.level})`, 256, 54, 470);
+      ctx.font = '500 34px Prompt, Tahoma, sans-serif';
+      ctx.fillText(b.examInfo.roomsRange || 'อาคารสอบ', 256, 114, 470);
+
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c) }));
+      sprite.position.set(b.x, h + 6.5, b.z);
+      sprite.scale.set(16, 5, 1);
+      examOverlayGroup.add(sprite);
+    });
+  }
+
+  function renderExamSidebar() {
+    if (!el.examBuildingList) return;
+    const examBldgs = campusData.buildings.filter((b) => {
+      if (!b.examInfo || !b.examInfo.active) return false;
+      if (currentExamLevelFilter !== 'all' && b.examInfo.level !== currentExamLevelFilter) return false;
+      return true;
+    });
+
+    const totalSeats = examBldgs.reduce((acc, b) => acc + (Number(b.examInfo.seats) || 0), 0);
+    if (el.examBldgCount) el.examBldgCount.textContent = examBldgs.length;
+    if (el.examSeatTotal) el.examSeatTotal.textContent = totalSeats.toLocaleString();
+
+    el.examBuildingList.innerHTML = '';
+    examBldgs.forEach((b) => {
+      const col = EXAM_LEVEL_COLORS[b.examInfo.level] || '#2563eb';
+      const card = document.createElement('div');
+      card.className = `building-card${b.id === selectedId ? ' selected' : ''}`;
+      card.innerHTML = `
+        <span class="building-dot" style="background:${col}"></span>
+        <div class="building-card-info">
+          <h4><span class="exam-badge" style="background:${col}">${escapeHtml(b.examInfo.level)}</span>${escapeHtml(b.wallSign || b.name)}</h4>
+          <p>${escapeHtml(b.examInfo.roomsRange || '-')} • ${b.examInfo.seats || 0} ที่นั่ง</p>
+          <p style="font-size:10px;color:#475569;">เลขที่นั่ง: ${escapeHtml(b.examInfo.seatRange || '-')}</p>
+        </div>
+      `;
+      card.addEventListener('click', () => selectBuilding(b.id, true));
+      el.examBuildingList.appendChild(card);
+    });
+  }
+
+  function populateExamAdminEditor(b) {
+    if (!el.examAdminEditor || isPublicMode) return;
+    el.examAdminEditor.classList.remove('hidden');
+    el.examSelName.textContent = b.wallSign || b.name;
+    const info = b.examInfo || { active: false, level: 'ม.ต้น', roomsRange: '', seatRange: '', seats: 300 };
+    el.examIsActive.checked = Boolean(info.active);
+    el.examLevel.value = info.level || 'ม.ต้น';
+    el.examSeats.value = Number(info.seats) || 0;
+    el.examRoomsRange.value = info.roomsRange || '';
+    el.examSeatRange.value = info.seatRange || '';
+  }
+
+  function handleExamSearch() {
+    const q = (el.examSearchInput?.value || '').trim();
+    if (!q) {
+      el.examSearchResult.classList.add('hidden');
+      return;
+    }
+    const qNum = Number(q);
+    const match = campusData.buildings.find((b) => {
+      if (!b.examInfo || !b.examInfo.active) return false;
+      const txt = `${b.name} ${b.wallSign || ''} ${b.examInfo.roomsRange || ''} ${b.examInfo.seatRange || ''}`.toLowerCase();
+      if (txt.includes(q.toLowerCase())) return true;
+      // Match numeric room range or seat range (e.g., "101 - 112" or "69001 - 69360")
+      if (!isNaN(qNum) && qNum > 0) {
+        const ranges = [b.examInfo.roomsRange || '', b.examInfo.seatRange || ''];
+        for (const r of ranges) {
+          const m = r.match(/(\d+)\s*[-–]\s*(\d+)/);
+          if (m && qNum >= Number(m[1]) && qNum <= Number(m[2])) return true;
+        }
+      }
+      return false;
+    });
+
+    el.examSearchResult.classList.remove('hidden');
+    if (match) {
+      el.examSearchResult.innerHTML = `✅ พบที่ <strong>${escapeHtml(match.wallSign || match.name)}</strong> (${escapeHtml(match.examInfo.level)})<br>${escapeHtml(match.examInfo.roomsRange || '')} • เลขที่นั่ง ${escapeHtml(match.examInfo.seatRange || '-')}`;
+      selectBuilding(match.id, true);
+    } else {
+      el.examSearchResult.textContent = '❌ ไม่พบห้องสอบหรือเลขที่นั่งนี้ในผังอาคารสอบ';
+    }
+  }
+
+  // ============================================================================
   // Mode Switching, Lighting & Real-World Leaflet Map
   // ============================================================================
   function setAppMode(mode) {
@@ -3710,29 +4798,52 @@
     cancelDrawingPolygon();
 
     el.tabView.classList.toggle('active', mode === 'view');
+    if (el.tabTraffic) el.tabTraffic.classList.toggle('active', mode === 'traffic');
+    if (el.tabExam) el.tabExam.classList.toggle('active', mode === 'exam');
     el.tabEdit.classList.toggle('active', mode === 'edit');
     el.tabRealMap.classList.toggle('active', mode === 'realmap');
 
     el.sidebarViewer.classList.toggle('hidden', mode !== 'view');
+    if (el.sidebarTraffic) el.sidebarTraffic.classList.toggle('hidden', mode !== 'traffic');
+    if (el.sidebarExam) el.sidebarExam.classList.toggle('hidden', mode !== 'exam');
     el.sidebarEditor.classList.toggle('hidden', mode !== 'edit');
     if (el.undoRedoGroup) el.undoRedoGroup.classList.toggle('hidden', mode !== 'edit');
+    // Hide "บริบทชุมชน" button in Editor Mode as requested
+    if (el.btnToggleContext) el.btnToggleContext.classList.toggle('hidden', mode === 'edit');
+
     el.realMapContainer.classList.toggle('hidden', mode !== 'realmap');
     el.cameraHud.classList.toggle('hidden', mode === 'realmap');
     el.controlsHint.classList.toggle('hidden', mode === 'realmap');
 
     gridHelper.visible = mode === 'edit' && el.chkShowGrid.checked;
+    if (trafficOverlayGroup) {
+      trafficOverlayGroup.visible = mode === 'traffic';
+      if (mode === 'traffic') rebuildTrafficOverlay();
+    }
+    if (examOverlayGroup) {
+      examOverlayGroup.visible = mode === 'exam';
+      if (mode === 'exam') {
+        el.inspector.classList.add('hidden');
+        rebuildExamOverlay();
+        renderExamSidebar();
+      }
+    }
 
     if (mode === 'edit') {
       el.controlsHint.textContent = '🛠️ โหมดแก้ไข: คลิกเลือกอาคาร • ลากอาคารเพื่อย้าย • ลากลูกบอลสีทองรอบอาคาร หรือกด Q/E เพื่อหมุน 360°';
+    } else if (mode === 'traffic') {
+      el.controlsHint.textContent = '🚦 โหมดจัดการจราจร: เลือกแผนจราจรทางซ้ายเพื่อดูเส้นทางเดินรถวันเวย์และจุดรับ-ส่งนักเรียน';
+    } else if (mode === 'exam') {
+      el.controlsHint.textContent = '📝 โหมดผังอาคารสอบ: พิมพ์ค้นหาเลขที่นั่งสอบ/ห้องสอบ หรือคลิกอาคารบนผัง 3D';
     } else if (mode === 'view') {
-      el.controlsHint.textContent = '🖱️ ลากซ้าย: หมุนมุมมอง • ลากขวา: เลื่อนผัง • ลูกกลิ้ง: ซูมเข้า-ออก • คลิกอาคาร: ดูข้อมูล';
+      el.controlsHint.textContent = '🖱️ ลากซ้าย: หมุนมุมมอง • ลากขวา: เลื่อนผัง • ดับเบิลคลิก: ตั้งจุดศูนย์กลางซูม • กด 🚶 สตรีทวิว เพื่อเดินชม';
     } else if (mode === 'realmap') {
       el.inspector.classList.add('hidden');
       initLeafletMap();
       return;
     }
 
-    if (selectedId) {
+    if (selectedId && mode !== 'exam') {
       const b = campusData.buildings.find((item) => item.id === selectedId);
       if (b) populateInspector(b);
     }
@@ -3811,8 +4922,60 @@
   // ============================================================================
   function bindUIEvents() {
     el.tabView.addEventListener('click', () => setAppMode('view'));
+    if (el.tabTraffic) el.tabTraffic.addEventListener('click', () => setAppMode('traffic'));
+    if (el.tabExam) el.tabExam.addEventListener('click', () => setAppMode('exam'));
     el.tabEdit.addEventListener('click', () => setAppMode('edit'));
     el.tabRealMap.addEventListener('click', () => setAppMode('realmap'));
+
+    // Traffic Mode Controls
+    document.querySelectorAll('.traffic-plan-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentTrafficPlan = btn.dataset.plan;
+        document.querySelectorAll('.traffic-plan-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        rebuildTrafficOverlay();
+      });
+    });
+    [el.chkTrfArrows, el.chkTrfDropoff, el.chkTrfNopark].filter(Boolean).forEach((chk) => {
+      chk.addEventListener('change', rebuildTrafficOverlay);
+    });
+    if (el.btnTrfAddBarrier) {
+      el.btnTrfAddBarrier.addEventListener('click', () => { setAppMode('edit'); startPlacingTemplate('barrier'); });
+    }
+    if (el.btnTrfAddSign) {
+      el.btnTrfAddSign.addEventListener('click', () => { setAppMode('edit'); startPlacingTemplate('sign'); });
+    }
+
+    // Exam Mode Controls
+    if (el.examSearchInput) el.examSearchInput.addEventListener('input', handleExamSearch);
+    if (el.examLevelChips) {
+      el.examLevelChips.addEventListener('click', (e) => {
+        const chip = e.target.closest('.chip');
+        if (!chip) return;
+        currentExamLevelFilter = chip.dataset.examLvl;
+        el.examLevelChips.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === chip));
+        rebuildExamOverlay();
+        renderExamSidebar();
+      });
+    }
+    if (el.btnSaveExamInfo) {
+      el.btnSaveExamInfo.addEventListener('click', () => {
+        if (!selectedId) return;
+        const b = campusData.buildings.find((item) => item.id === selectedId);
+        if (!b) return;
+        b.examInfo = {
+          active: el.examIsActive.checked,
+          level: el.examLevel.value,
+          seats: Number(el.examSeats.value) || 0,
+          roomsRange: el.examRoomsRange.value.trim(),
+          seatRange: el.examSeatRange.value.trim()
+        };
+        rebuildExamOverlay();
+        renderExamSidebar();
+        saveCampusData(false);
+        pushHistory();
+        showToast(`💾 บันทึกข้อมูลอาคารสอบ "${b.wallSign || b.name}" แล้ว`);
+      });
+    }
 
     // Undo / Redo buttons
     el.btnUndo.addEventListener('click', undoEdit);
@@ -3860,14 +5023,27 @@
       updateGroundVisibility();
     });
 
-    el.btnToggleContext.addEventListener('click', () => {
-      showSiteContext = !showSiteContext;
-      layerVisibility.context = showSiteContext;
-      el.btnToggleContext.classList.toggle('active', showSiteContext);
-      const ctxChk = document.querySelector('.layer-toggle[data-layer="context"]');
-      if (ctxChk) ctxChk.checked = showSiteContext;
-      updateContextVisibility();
-    });
+    if (el.btnToggleBoundary) {
+      el.btnToggleBoundary.classList.toggle('active', showBoundaryOverlay);
+      el.btnToggleBoundary.addEventListener('click', () => {
+        showBoundaryOverlay = !showBoundaryOverlay;
+        localStorage.setItem('pm_show_boundary', String(showBoundaryOverlay));
+        el.btnToggleBoundary.classList.toggle('active', showBoundaryOverlay);
+        updateContextVisibility();
+        showToast(showBoundaryOverlay ? '📐 แสดงสีขอบเขตพื้นที่โรงเรียนแล้ว' : '📐 ซ่อนสีขอบเขตพื้นที่โรงเรียนแล้ว');
+      });
+    }
+
+    if (el.btnToggleContext) {
+      el.btnToggleContext.addEventListener('click', () => {
+        showSiteContext = !showSiteContext;
+        layerVisibility.context = showSiteContext;
+        el.btnToggleContext.classList.toggle('active', showSiteContext);
+        const ctxChk = document.querySelector('.layer-toggle[data-layer="context"]');
+        if (ctxChk) ctxChk.checked = showSiteContext;
+        updateContextVisibility();
+      });
+    }
 
     // Editor Sub-Menu Tabs (Add / Customize / All Objects)
     el.editorSubtabs.addEventListener('click', (e) => {
@@ -4133,13 +5309,14 @@
       sunLight.position.set(70, 125, 65);
       el.custSunIntensity.value = 100; el.custSunIntVal.textContent = '100%';
       sunLight.intensity = 0.92; hemiLight.intensity = 0.65; ambientLight.intensity = 0.4;
-      el.custLabelSize.value = 11; el.custLabelSizeVal.textContent = '11px';
-      labelElements.forEach((lbl) => { lbl.style.fontSize = '11px'; });
+      el.custLabelSize.value = 9; el.custLabelSizeVal.textContent = '9px';
+      labelElements.forEach((lbl) => { lbl.style.fontSize = '9px'; });
       el.custGroundColor.value = '#94b885'; if (groundPlane) groundPlane.material.color.set('#94b885');
       el.custSkyColor.value = '#cce7ff'; scene.background.set('#cce7ff'); scene.fog.color.set('#cce7ff');
       el.custShadows.checked = true; renderer.shadowMap.enabled = true; sunLight.castShadow = true;
       Object.keys(layerVisibility).forEach((k) => { layerVisibility[k] = true; });
-      showSiteContext = true; el.btnToggleContext.classList.add('active');
+      showSiteContext = false;
+      if (el.btnToggleContext) el.btnToggleContext.classList.remove('active');
       document.querySelectorAll('.layer-toggle').forEach((c) => { c.checked = true; });
       updateContextVisibility();
       showToast('🔄 รีเซ็ตการปรับแต่งฉากกลับเป็นค่าเริ่มต้นแล้ว');
@@ -4264,8 +5441,10 @@
     el.btnEditThis.addEventListener('click', () => setAppMode('edit'));
 
     const editInputs = [
-      el.editName, el.editSubtitle, el.editCategory, el.editRoofType,
+      el.editName, el.editWallSign, el.editSubtitle, el.editCategory, el.editRoofType,
       el.editOpenGround, el.editSolar, el.editTierEaves, el.editStripedAwning,
+      el.editFloorHeight, el.editWindowColor, el.editSignBg, el.editSignScale,
+      el.editShowWindows, el.editShowCanopy,
       el.editWidth, el.editDepth, el.editFloors, el.editX, el.editZ,
       el.editRot, el.editColor, el.editRoofColor,
       el.editLayer, el.editLayerOrder, el.editElevation, el.editOpacity,
@@ -4378,10 +5557,11 @@
         try {
           const parsed = JSON.parse(ev.target.result);
           if (!parsed || !Array.isArray(parsed.buildings)) throw new Error('Invalid format');
-          campusData = parsed;
+          campusData = normalizeCampusData(parsed);
           deselectBuilding();
           rebuildAllBuildings();
           saveCampusData(false);
+          pushHistory();
           showToast('⬆️ นำเข้าข้อมูลผังโรงเรียนเรียบร้อยแล้ว');
         } catch (err) {
           showToast('❌ ไฟล์ JSON ไม่ถูกต้อง');
@@ -4394,9 +5574,10 @@
     el.btnResetDefault.addEventListener('click', () => {
       if (!confirm('ต้องการรีเซ็ตผังทั้งหมดกลับเป็นค่าเริ่มต้นตามภาพโดรนจริงใช่หรือไม่?')) return;
       campusData = JSON.parse(JSON.stringify(DEFAULT_CAMPUS_DATA));
-      localStorage.removeItem(STORAGE_KEY);
       deselectBuilding();
       rebuildAllBuildings();
+      saveCampusData(false);
+      pushHistory();
       showToast('🔄 รีเซ็ตเป็นผังตามภาพโดรนจริงเรียบร้อยแล้ว');
     });
 
@@ -4510,10 +5691,22 @@
         if (showNotice) showToast('ℹ️ ยังไม่มีไฟล์ข้อมูลผังใน Google Drive');
         return;
       }
-      campusData = json.data;
+      if (!showNotice) {
+        const cloudTs = getDataTimestamp(json.data);
+        const currentTs = getDataTimestamp(campusData);
+        if (currentTs > 0 && cloudTs <= currentTs) {
+          return;
+        }
+      }
+      campusData = normalizeCampusData(json.data);
+      loadedFromPersistedStorage = true;
       deselectBuilding();
       rebuildAllBuildings();
-      saveCampusData(false);
+      if (showNotice) {
+        saveCampusData(false);
+      } else {
+        syncMirrorsWithoutRestamping(campusData, { syncServer: true });
+      }
       pushHistory();
       if (showNotice) showToast('☁️ โหลดผังล่าสุดจาก Google Drive เรียบร้อยแล้ว');
     } catch (err) {
@@ -4534,6 +5727,7 @@
     }
     localStorage.setItem('pm_cloud_api_url', apiUrl);
     sessionStorage.setItem('pm_admin_pass', pass);
+    campusData.updatedAt = new Date().toISOString();
     try {
       showToast('☁️ กำลังบันทึกผังขึ้น Google Drive...');
       const res = await fetch(apiUrl, {
@@ -4543,7 +5737,7 @@
       });
       const json = await res.json();
       if (!json.ok) throw new Error(json.error || 'บันทึกไม่สำเร็จ');
-      saveCampusData(false);
+      syncMirrorsWithoutRestamping(campusData, { syncServer: true });
       showToast('✅ บันทึกผังขึ้น Google Drive สำเร็จ! ทุกคนเห็นอัปเดตทันที');
     } catch (err) {
       showToast('❌ บันทึกขึ้น Drive ไม่สำเร็จ: ' + err.message);
@@ -4629,10 +5823,8 @@ const BUILDING_TEMPLATES = ${JSON.stringify(BUILDING_TEMPLATES, null, 2)};
   bindUIEvents();
   pushHistory();
 
-  // Auto-load latest campus map from Google Drive if CLOUD_API_URL is configured
-  if (getCloudApiUrl()) {
-    loadFromGoogleDrive(false);
-  }
+  // Hydrate newest campus map across localStorage, IndexedDB, /api/load-map, and Cloud
+  hydrateLatestCampusData();
 
   // Auto-enter Public Mode when ?mode=public or PUBLISH_LOCKED === true
   // Admins on a published site can append ?admin=1 to open the Admin Login dialog!
