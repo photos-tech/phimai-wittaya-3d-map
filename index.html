@@ -71,7 +71,7 @@
         <div class="panel-section">
           <div class="search-box">
             <span class="search-icon">🔍</span>
-            <input type="text" id="search-input" placeholder="ค้นหาอาคาร, ห้องเรียน, สนาม..." />
+            <input type="text" id="search-input" name="campus-building-search" autocomplete="off" placeholder="ค้นหาอาคาร, ห้องเรียน, สนาม..." />
             <button id="search-clear" class="clear-btn hidden" title="ล้างคำค้นหา">✕</button>
           </div>
 
@@ -548,6 +548,9 @@
         </div>
       </div>
     </aside>
+
+    <!-- Collapsible Left Sidebar Handle -->
+    <button id="btn-toggle-sidebar" class="sidebar-collapse-btn" title="ยุบแถบด้านซ้าย" aria-label="ยุบหรือขยายแถบด้านซ้าย">◀</button>
 
     <!-- Center 3D Viewport -->
     <section class="viewport-wrap">

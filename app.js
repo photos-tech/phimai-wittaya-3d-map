@@ -5387,6 +5387,31 @@
       showLabels = !showLabels;
       el.btnToggleLabels.classList.toggle('active', showLabels);
     });
+
+    const btnToggleSidebar = document.getElementById('btn-toggle-sidebar');
+    const workspaceEl = document.querySelector('.workspace');
+    if (btnToggleSidebar && workspaceEl) {
+      btnToggleSidebar.addEventListener('click', () => {
+        const collapsed = workspaceEl.classList.toggle('sidebar-collapsed');
+        btnToggleSidebar.textContent = collapsed ? '▶' : '◀';
+        btnToggleSidebar.title = collapsed ? 'ขยายแถบด้านซ้าย' : 'ยุบแถบด้านซ้าย';
+        onResize();
+        setTimeout(() => {
+          onResize();
+          if (typeof leafletMap !== 'undefined' && leafletMap) leafletMap.invalidateSize();
+        }, 240);
+      });
+    }
+
+    // Prevent browser autofill from injecting URLs into the building search box
+    setTimeout(() => {
+      if (el.searchInput && /^https?:\/\//i.test(el.searchInput.value.trim())) {
+        el.searchInput.value = '';
+        searchQuery = '';
+        if (el.searchClear) el.searchClear.classList.add('hidden');
+        renderDirectoryList();
+      }
+    }, 300);
     el.btnLighting.addEventListener('click', cycleLightingMode);
     el.btnSaveNow.addEventListener('click', () => saveCampusData(true));
 
