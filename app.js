@@ -334,12 +334,19 @@
 
   function loadCampusData() {
     const parsed = readLocalStorageCampusData();
+    const defaultTs = getDataTimestamp(DEFAULT_CAMPUS_DATA);
     if (parsed) {
+      const localTs = getDataTimestamp(parsed);
+      // If newly published data.js is newer than stale browser cache, prefer the published data
+      if (defaultTs > localTs) {
+        loadedFromPersistedStorage = false;
+        return normalizeCampusData(DEFAULT_CAMPUS_DATA);
+      }
       loadedFromPersistedStorage = true;
       return normalizeCampusData(parsed);
     }
     loadedFromPersistedStorage = false;
-    return JSON.parse(JSON.stringify(DEFAULT_CAMPUS_DATA));
+    return normalizeCampusData(DEFAULT_CAMPUS_DATA);
   }
 
   // --- IndexedDB Helper (unlimited-capacity local fallback for large images) ---
@@ -528,6 +535,7 @@
     }
 
     const candidates = [
+      { source: 'default-published', data: DEFAULT_CAMPUS_DATA },
       { source: 'localStorage', data: localSnapshot },
       { source: 'indexedDB', data: idbData },
       { source: 'server', data: serverData },
